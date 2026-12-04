@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Request, Depends, Header
+from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
@@ -10,7 +10,6 @@ from bson import ObjectId
 import os
 import json
 import asyncio
-import uuid
 import base64
 import binascii
 import secrets
@@ -85,17 +84,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-def verify_dev_token(x_dev_token: str = Header(None)):
-    """Simple RBAC check for developer sandbox endpoints."""
-    # In local dev environment, allow access if token matches or dev mode enabled
-    expected_token = os.getenv("DEV_API_TOKEN", "dev-secret-token")
-    env = os.getenv("ENVIRONMENT", "local")
-    if env == "local":
-        return True
-    if not x_dev_token or not secrets.compare_digest(x_dev_token, expected_token):
-        raise HTTPException(status_code=403, detail="Developer access denied: invalid X-Dev-Token")
-    return True
 
 # ── Standard Pipeline Endpoint ───────────────────────────────────────────────
 
@@ -222,92 +210,4 @@ async def stream_run_events(run_id: str):
             await asyncio.sleep(1)
             
     return StreamingResponse(event_generator(), media_type="text/event-stream")
-
-# ── Developer Sandbox Module Testing APIs ──────────────────────────────────────
-
-@app.post("/api/dev/modules/script/test")
-async def dev_test_script(request: Request, authorized: bool = Depends(verify_dev_token)):
-    from functions.script.create_script_function import create_script
-    data = await request.json()
-    topic = data.get("topic", "Quantum Computing")
-    level = data.get("level", "intermediate")
-    script = create_script(topic, level, 18, 8, 6, "Benjamin")
-    return {"module": "script", "topic": topic, "output_script": script}
-
-@app.post("/api/dev/modules/speech/test")
-async def dev_test_speech(request: Request, authorized: bool = Depends(verify_dev_token)):
-    from functions.audio.create_speech_function import create_speech
-    data = await request.json()
-    text = data.get("text", "Hello, welcome to this tutorial.")
-    character = data.get("character", "Benjamin")
-    
-    temp_dir = os.path.join("runs", "dev_sandbox", uuid.uuid4().hex[:8])
-    os.makedirs(temp_dir, exist_ok=True)
-    audio_path = os.path.join(temp_dir, "sample.wav")
-    
-    voice_map = {'Benjamin': "en-IE-ConnorNeural", 'Sophia': 'ar-SA-ZariyahNeural'}
-    create_speech(text, audio_path, voice_map.get(character, "en-IE-ConnorNeural"))
-    
-    return {"module": "speech", "text": text, "audio_file": audio_path, "size_bytes": os.path.getsize(audio_path)}
-
-@app.post("/api/dev/modules/scrapling/test")
-async def dev_test_scrapling(request: Request, authorized: bool = Depends(verify_dev_token)):
-    from functions.image.get_image_function import get_image
-    data = await request.json()
-    query = data.get("query", "Python Programming Logo")
-    
-    temp_dir = os.path.join("runs", "dev_sandbox", uuid.uuid4().hex[:8])
-    os.makedirs(temp_dir, exist_ok=True)
-    
-    chunk_queries = [{"chunk_id": "seg_dev", "query": query}]
-    saved_images = get_image(chunk_queries, temp_dir)
-    
-    return {"module": "scrapling", "query": query, "output_images": saved_images}
-
-@app.post("/api/dev/modules/wav2lip/test")
-@app.post("/api/dev/modules/sadtalker/test")
-async def dev_test_wav2lip(request: Request, authorized: bool = Depends(verify_dev_token)):
-    from functions.audio.create_speech_function import create_speech
-    from functions.video.create_video_from_audio_function import create_video_from_audio
-    data = await request.json()
-    character = data.get("character", "Benjamin")
-    force_cpu = data.get("force_cpu", False)
-    
-    # Run test on dev sandbox directory
-    dev_dir = os.path.join("runs", "dev_sandbox", "sample_run")
-    if not os.path.exists(os.path.join(dev_dir, "audio", "seg_000.wav")):
-        os.makedirs(os.path.join(dev_dir, "audio"), exist_ok=True)
-        create_speech("This is a developer sandbox test for Wav2Lip lip sync animation.", os.path.join(dev_dir, "audio", "seg_000.wav"), "en-IE-ConnorNeural")
-        
-    results = create_video_from_audio(dev_dir, character, cpu_mode=force_cpu)
-    return {"module": "wav2lip", "results": results, "force_cpu": force_cpu}
-
-
-@app.post("/api/dev/modules/manim/test")
-async def dev_test_manim(request: Request, authorized: bool = Depends(verify_dev_token)):
-    from functions.video.manim_renderer import render_scene_manim
-    data = await request.json() if request.headers.get("content-type") == "application/json" else {}
-    topic_type = data.get("topic_type", "bfs")
-    scene_title = data.get("scene_title", "BFS Traversal Demo")
-    steps = data.get("steps", ["A", "B", "C", "D", "E"])
-
-    temp_dir = os.path.join("runs", "dev_sandbox", f"manim_{uuid.uuid4().hex[:8]}")
-    os.makedirs(os.path.join(temp_dir, "audio"), exist_ok=True)
-
-    spec = {
-        "topic_type": topic_type,
-        "scene_title": scene_title,
-        "steps": steps,
-        "params": data.get("params", {})
-    }
-
-    video_path = render_scene_manim(spec, "seg_0", temp_dir)
-    return {
-        "module": "manim",
-        "topic_type": topic_type,
-        "video_path": video_path,
-        "exists": os.path.exists(video_path),
-        "file_size": os.path.getsize(video_path) if os.path.exists(video_path) else 0
-    }
-
 

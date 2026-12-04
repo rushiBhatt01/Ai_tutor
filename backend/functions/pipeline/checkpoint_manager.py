@@ -1,6 +1,5 @@
 import os
 import json
-import uuid
 import re
 from deployment_settings import redact_secrets
 from datetime import datetime
@@ -34,9 +33,24 @@ def get_run_dir(run_id: str) -> str:
 def get_checkpoint_path(run_id: str) -> str:
     return os.path.join(get_run_dir(run_id), "checkpoint.json")
 
+def build_run_id(topic: str) -> str:
+    """Create a readable, chronological topic_name_YYYYMMDD_HHMMSS run directory ID."""
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", (topic or "").strip()).strip("_").lower()
+    if not slug:
+        slug = "tutorial"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = f"{slug[:64].rstrip('_') or 'tutorial'}_{stamp}"
+    candidate = base
+    counter = 2
+    while os.path.exists(os.path.join(RUNS_DIR, candidate)):
+        candidate = f"{base}_{counter}"
+        counter += 1
+    return candidate
+
+
 def init_run(topic: str, custom_run_id: Optional[str] = None) -> str:
     """Initialize a new run directory and checkpoint file."""
-    run_id = custom_run_id or f"run_{uuid.uuid4().hex[:12]}"
+    run_id = custom_run_id or build_run_id(topic)
     run_dir = get_run_dir(run_id)
     
     os.makedirs(run_dir, exist_ok=True)

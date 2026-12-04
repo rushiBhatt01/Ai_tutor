@@ -12,7 +12,7 @@ const bodyFont = Space_Grotesk({
 });
 
 export const metadata = {
-  title: "API Video Tutorial Generator",
+  title: "AI Powered Tutor",
   description:
     "A futuristic landing page and studio for generating polished tutorial videos from a single idea or API brief.",
 };

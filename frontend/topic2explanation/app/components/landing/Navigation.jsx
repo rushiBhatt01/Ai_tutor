@@ -10,7 +10,7 @@ export default function Navigation() {
             href="/"
             className="display-font text-sm font-semibold uppercase tracking-[0.35em] text-white sm:text-base"
           >
-            API Video Lab
+            AI Powered Tutor
           </Link>
 
           <nav className="hidden items-center gap-6 text-sm text-slate-300 lg:flex">

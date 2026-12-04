@@ -12,7 +12,7 @@ export default function Nav() {
             <p className="display-font text-sm uppercase tracking-[0.28em] text-cyan-200/80">
               Generator Studio
             </p>
-            <h1 className="text-2xl font-semibold text-white">API Video Lab</h1>
+            <h1 className="text-2xl font-semibold text-white">AI Powered Tutor</h1>
           </div>
         </div>
 

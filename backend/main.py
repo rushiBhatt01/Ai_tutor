@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
-from functions.pipeline.cache_utils import find_cached_video, list_all_cached_videos
+from functions.pipeline.cache_utils import find_cached_video, list_all_cached_videos, topic_cache_filename
 from functions.pipeline.checkpoint_manager import load_checkpoint, get_run_dir, acquire_lock, release_lock
 from functions.pipeline.dag_evaluator import evaluate_run_dag
 from media_store import stream_chunks
@@ -14,6 +14,7 @@ import base64
 import binascii
 import secrets
 import time
+from urllib.parse import quote
 from starlette.concurrency import run_in_threadpool
 from dotenv import load_dotenv
 
@@ -32,7 +33,7 @@ security = HTTPBasic()
 
 
 async def video_main(*args, **kwargs):
-    # Keep the API process light; torch/Manim load only in the rendering process.
+    # Keep the API process light; torch loads only in the rendering process.
     from functions.pipeline.video_main_function import video_main as generate
     return await generate(*args, **kwargs)
 
@@ -107,7 +108,9 @@ async def create_insights(request: Request, credentials: HTTPBasicCredentials = 
     
     file_id = await video_main(message, level, age, creative, humour, characterName, pipeline_delay_ms, run_id=run_id)
     
-    headers = {"Content-Disposition": f"inline; filename={message}.mp4"}
+    filename = topic_cache_filename(message)
+    fallback = filename if filename.isascii() and "%" not in filename else "tutorial.mp4"
+    headers = {"Content-Disposition": f"inline; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"}
 
     if isinstance(file_id, str) and file_id.startswith("local:"):
         local_path = file_id.split("local:")[1]
@@ -124,7 +127,7 @@ async def create_insights(request: Request, credentials: HTTPBasicCredentials = 
 
     return StreamingResponse(generator(), media_type="video/mp4", headers=headers)
 
-@app.get("/checkVideoCache/{topic_name}")
+@app.get("/checkVideoCache/{topic_name:path}")
 async def check_video_cache(topic_name: str):
     try:
         cached = find_cached_video(topic_name)

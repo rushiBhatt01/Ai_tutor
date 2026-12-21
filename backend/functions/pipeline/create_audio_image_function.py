@@ -1,6 +1,8 @@
 import os
 import sys
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     try:
@@ -52,8 +54,8 @@ def create_audio_image(topic_name, script_or_storyboard, character_name, timesta
     route_storyboard(storyboard)
 
     character_dict = {
-        'Benjamin': "en-IE-ConnorNeural",
-        'Sophia': 'ar-SA-ZariyahNeural',
+        'Benjamin': "en-IN-PrabhatNeural",
+        'Sophia': "en-IN-NeerjaNeural",
     }
 
     voice = character_dict.get(character_name, "en-IE-ConnorNeural")
@@ -77,14 +79,7 @@ def create_audio_image(topic_name, script_or_storyboard, character_name, timesta
             scene_categories.append(CATEGORY_CYCLE[min(idx, len(CATEGORY_CYCLE) - 2)])
     slide_specs = generate_storyboard_slide_specs(topic_name, storyboard.scenes, scene_categories)
 
-    # ── 1. Audio synthesis per scene ──
-    for scene in storyboard.scenes:
-        chunk_id = f"seg_{scene.scene_id}"
-        audio_path = os.path.join(timestamp, "audio", f"{chunk_id}.wav")
-        print(f"  🔊 [{chunk_id}] Synthesizing narration ({len(scene.narration.split())} words)")
-        create_speech(scene.narration, audio_path, voice)
-
-    # ── 2. Build slide specs from storyboard scenes ──
+    # ── 1. Prepare scene visuals while serial TTS requests run ──
     chunk_queries = []
     for idx, scene in enumerate(storyboard.scenes):
         cat = scene_categories[idx]
@@ -103,11 +98,36 @@ def create_audio_image(topic_name, script_or_storyboard, character_name, timesta
             "must_show": scene.must_show or [scene.key_concept],
             "must_not_show": scene.must_not_show,
             "image_search_enabled": scene.visual_type in {"web_image", "hybrid_image", "hybrid_gif"},
-            "visual_type": scene.visual_type,
+            "visual_type": "pillow" if scene.visual_type == "semantic_animation" else scene.visual_type,
             "layout_type": slide_spec.get("layout_type", "concept_map"),
             "diagram_nodes": slide_spec.get("diagram_nodes", []),
+            "table_rows": slide_spec.get("table_rows", []),
+            "equation": slide_spec.get("equation", ""),
             "content_source": slide_spec.get("content_source", "deterministic_fallback"),
         })
 
-    # ── 3. HD Slide Canvas generation ──
-    get_image(chunk_queries, timestamp, topic_name=topic_name)
+    # One image worker overlaps its network/CPU work with the existing serial TTS calls.
+    preparation_started = time.perf_counter()
+    image_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scene-image-prep")
+    image_future = image_pool.submit(get_image, chunk_queries, timestamp, topic_name=topic_name)
+
+    # ── 2. Audio synthesis per scene ──
+    write_animation_boundaries = False
+    if any(scene.visual_type == "semantic_animation" for scene in storyboard.scenes):
+        from functions.visual.visual_routing import semantic_animation_enabled
+        write_animation_boundaries = semantic_animation_enabled()
+    try:
+        for scene in storyboard.scenes:
+            chunk_id = f"seg_{scene.scene_id}"
+            audio_path = os.path.join(timestamp, "audio", f"{chunk_id}.wav")
+            started = time.perf_counter()
+            print(f"  🔊 [{chunk_id}] Synthesizing narration ({len(scene.narration.split())} words)")
+            if write_animation_boundaries and scene.visual_type == "semantic_animation":
+                create_speech(scene.narration, audio_path, voice, subtitle_path=os.path.join(timestamp, "audio", f"{chunk_id}.srt"))
+            else:
+                create_speech(scene.narration, audio_path, voice)
+            print(f"  [Timing] Edge TTS {chunk_id}: {time.perf_counter() - started:.3f}s")
+        image_future.result()
+    finally:
+        image_pool.shutdown(wait=True, cancel_futures=True)
+    print(f"[Timing] TTS + image preparation wall: {time.perf_counter() - preparation_started:.3f}s")

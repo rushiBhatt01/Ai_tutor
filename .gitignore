@@ -126,6 +126,21 @@ web-bundles/
 # Generated run artifacts
 backend/runs/
 
+# Generated verification media (keep JSON fixtures, tests, scripts and reports)
+backend/tools/**/*.mp4
+backend/tools/**/*.avi
+backend/tools/**/*.jpg
+backend/tools/**/*.jpeg
+backend/tools/**/*.png
+backend/tools/**/*.wav
+temp/**/*.mp4
+temp/**/*.avi
+temp/**/*.jpg
+temp/**/*.jpeg
+temp/**/*.png
+temp/**/*.wav
+temp/phase4_6/vendor/
+
 # Code tools & IDE/MCP caches
 .codegraph/
 .graphify/

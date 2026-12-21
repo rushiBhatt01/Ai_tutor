@@ -1,0 +1,216 @@
+{
+  "title": "Dijkstra's Algorithm Walkthrough",
+  "layout": "horizontal",
+  "elements": [
+    {
+      "id": "S",
+      "kind": "node",
+      "label": "S",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "B",
+      "kind": "node",
+      "label": "B",
+      "row": 0,
+      "column": 1,
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "C",
+      "kind": "node",
+      "label": "C",
+      "row": 0,
+      "column": 2,
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "Goal",
+      "kind": "node",
+      "label": "Goal",
+      "row": 0,
+      "column": 3,
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "distS",
+      "kind": "text",
+      "label": "0",
+      "row": 0,
+      "column": 0,
+      "color": "blue",
+      "visible": true
+    },
+    {
+      "id": "distB",
+      "kind": "text",
+      "label": "\u221e",
+      "row": 0,
+      "column": 1,
+      "color": "blue",
+      "visible": false
+    },
+    {
+      "id": "distC",
+      "kind": "text",
+      "label": "\u221e",
+      "row": 0,
+      "column": 2,
+      "color": "blue",
+      "visible": false
+    },
+    {
+      "id": "distG",
+      "kind": "text",
+      "label": "\u221e",
+      "row": 0,
+      "column": 3,
+      "color": "blue",
+      "visible": false
+    },
+    {
+      "id": "eSB",
+      "kind": "edge",
+      "src": "S",
+      "dst": "B",
+      "color": "green",
+      "visible": false
+    },
+    {
+      "id": "eBC",
+      "kind": "edge",
+      "src": "B",
+      "dst": "C",
+      "color": "green",
+      "visible": false
+    },
+    {
+      "id": "eBG",
+      "kind": "edge",
+      "src": "B",
+      "dst": "Goal",
+      "color": "green",
+      "visible": false
+    }
+  ],
+  "steps": [
+    {
+      "t_start": 0,
+      "t_end": 1.0,
+      "mode": "simultaneous",
+      "caption": "Start at node S with distance 0",
+      "actions": []
+    },
+    {
+      "t_start": 1.0,
+      "t_end": 2.0,
+      "mode": "simultaneous",
+      "caption": "Visit nearest neighbor B at cost 2",
+      "actions": [
+        {
+          "type": "appear",
+          "target": "B"
+        },
+        {
+          "type": "appear",
+          "target": "distB"
+        },
+        {
+          "type": "update_label",
+          "target": "distB",
+          "label": "2"
+        },
+        {
+          "type": "appear",
+          "target": "eSB"
+        },
+        {
+          "type": "highlight",
+          "target": "B",
+          "color": "red"
+        }
+      ]
+    },
+    {
+      "t_start": 2.0,
+      "t_end": 3.5,
+      "mode": "simultaneous",
+      "caption": "Relax edges to C and Goal",
+      "actions": [
+        {
+          "type": "appear",
+          "target": "C"
+        },
+        {
+          "type": "appear",
+          "target": "Goal"
+        },
+        {
+          "type": "appear",
+          "target": "distC"
+        },
+        {
+          "type": "appear",
+          "target": "distG"
+        },
+        {
+          "type": "appear",
+          "target": "eBC"
+        },
+        {
+          "type": "appear",
+          "target": "eBG"
+        },
+        {
+          "type": "update_label",
+          "target": "distC",
+          "label": "3"
+        },
+        {
+          "type": "update_label",
+          "target": "distG",
+          "label": "5"
+        }
+      ]
+    },
+    {
+      "t_start": 3.5,
+      "t_end": 5.0,
+      "mode": "simultaneous",
+      "caption": "Shortest paths established",
+      "actions": [
+        {
+          "type": "change_color",
+          "target": "eSB",
+          "color": "green"
+        },
+        {
+          "type": "change_color",
+          "target": "eBC",
+          "color": "green"
+        },
+        {
+          "type": "change_color",
+          "target": "eBG",
+          "color": "green"
+        },
+        {
+          "type": "change_color",
+          "target": "distC",
+          "color": "green"
+        },
+        {
+          "type": "change_color",
+          "target": "distG",
+          "color": "green"
+        }
+      ]
+    }
+  ]
+}

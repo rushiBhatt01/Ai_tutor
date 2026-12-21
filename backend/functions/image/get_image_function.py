@@ -1,43 +1,16 @@
 import io
 import json
+import logging
+import math
 import os
 import re
 import time
-import unicodedata
 from datetime import datetime, timezone
 from typing import List, Dict, Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from functions.visual.visual_artifacts import file_sha256
-
-
-def _safe_slide_text(value: Any) -> str:
-    """Replace decorative glyphs and unsupported punctuation before Pillow draws text."""
-    text = str(value or "")
-    mojibake = {
-        "â€™": "'", "â€˜": "'", "â€œ": '"', "â€�": '"',
-        "â€“": "-", "â€”": "-", "â€¦": "...",
-    }
-    for broken, replacement in mojibake.items():
-        text = text.replace(broken, replacement)
-    replacements = str.maketrans({
-        "→": " to ", "➜": " to ", "←": " from ", "↔": " both ways ",
-        "—": "-", "–": "-", "−": "-", "’": "'", "‘": "'",
-        "“": '"', "”": '"', "…": "...", "•": "-", "×": " x ",
-        "÷": "/", "≤": "<=", "≥": ">=", "≠": "!=", "±": "+/-",
-    })
-    text = unicodedata.normalize("NFKC", text).translate(replacements)
-    cleaned = []
-    allowed_punctuation = set(" _.,!?;:'\"()-+/=#%<>[]{}$&@\\|~^*`:")
-    for char in text:
-        category = unicodedata.category(char)
-        if char.isascii() or category[0] in {"L", "N"} or char in allowed_punctuation:
-            cleaned.append(char)
-        elif char.isspace():
-            cleaned.append(" ")
-        else:
-            cleaned.append(" ")
-    return re.sub(r"\s+", " ", "".join(cleaned)).strip()
+from slide_utils import RELATION_LAYOUTS, DIAGRAM_LAYOUTS, CARD_LAYOUTS, fit_label, limited, load_slide_fonts, safe_slide_text as _safe_slide_text, slide_layout
 
 # Target HD slide resolution & visual styling constants
 SLIDE_WIDTH = 1280
@@ -111,6 +84,111 @@ CATEGORY_THEMES = {
 }
 
 
+# All content rectangles stop above or to the left of the presenter plus its margin.
+TOP_HERO = (60, 105, 1220, 415)
+BOTTOM_STRIP = (60, 435, 945, 660)
+LEFT_MAIN = (60, 105, 695, 660)
+RIGHT_TOP = (720, 105, 1220, 415)
+RIGHT_BOT_SAFE = (720, 435, 945, 660)
+FULL_SAFE = (60, 105, 945, 660)
+
+
+def _layout(requested, category, bullets, nodes, rows, equation, media):
+    if media:
+        return "split"
+    if requested == "equation" and equation:
+        return requested
+    if rows and (requested in ("comparison_table", "comparison_cards") or not nodes):
+        return "comparison_cards" if len(rows[0]) == 2 else "comparison_table"
+    if requested in CARD_LAYOUTS and requested != "concept_cards":
+        return requested
+    if nodes and requested != "concept_cards":
+        return requested if requested not in ("comparison_table", "equation") else "concept_map"
+    if equation and not nodes:
+        return "equation"
+    if category == "INTRO_OVERVIEW" and len(bullets) <= 4 and len(nodes) <= 3:
+        return "title_visual"
+    if category == "SUMMARY_CONCLUSION":
+        return "summary_cards"
+    if category == "BENEFITS_COMPARISON" and len(bullets) == 2 and not nodes:
+        return "comparison_cards"
+    return "concept_cards"
+
+
+def _grid(zone, count, columns):
+    x, y, right, bottom = zone
+    rows = (count + columns - 1) // columns
+    gap = 14
+    for i in range(count):
+        row, col = divmod(i, columns)
+        across = min(columns, count - row * columns)
+        width = (right - x + gap) / across
+        height = (bottom - y + gap) / rows
+        yield (round(x+col*width), round(y+row*height),
+               round(x+(col+1)*width)-gap, round(y+(row+1)*height)-gap)
+
+
+def _diagram_geometry(kind, count, zone):
+    """Return node rectangles in reading order and their declared connections."""
+    x, y, right, bottom = zone
+    width, height = right-x, bottom-y
+    cx, cy = (right+x)/2, (bottom+y)/2
+    def box(px, py, w, h):
+        return (px-w/2, py-h/2, px+w/2, py+h/2)
+
+    if kind == "cycle":
+        angles = [2*math.pi*i/count - math.pi/2 for i in range(count)]
+        boxes = [box(cx+.35*width*math.cos(a), cy+.34*height*math.sin(a),
+                     .23*width, .17*height) for a in angles]
+        return boxes, [(i, (i+1)%count) for i in range(count)]
+    if kind == "concept_map":
+        leaves = count-1
+        boxes = [box(cx, cy if not leaves else y+height*.22, width*.36, height*.25)]
+        for i in range(leaves):
+            pitch = width/leaves
+            boxes.append(box(x+(i+.5)*pitch, y+height*.75, min(width*.44,pitch-12), height*.33))
+        return boxes, [(0,i) for i in range(1,count)]
+    if kind in RELATION_LAYOUTS or kind in ("triple", "semantic_triple"):
+        columns = 3
+    elif width < 650 and count <= 3:
+        columns = 1
+    else:
+        columns = count if count <= 4 else (count+1)//2
+    rows = math.ceil(count/columns)
+    boxes = []
+    links = []
+    for i in range(count):
+        row, col = divmod(i, columns)
+        if kind == "flowchart" and row % 2:
+            col = columns-1-col
+        boxes.append(box(x+(col+.5)*width/columns, y+(row+.5)*height/rows,
+                         width/columns*.80, min(80,height/rows*.68)))
+        if i and (kind == "flowchart" or i%3):
+            links.append((i-1,i))
+    return boxes, links
+
+
+def _connector(draw, a, b, color, directed):
+    """Clip a straight connector to the facing borders of two rectangles."""
+    ax, ay = (a[0]+a[2])/2, (a[1]+a[3])/2
+    bx, by = (b[0]+b[2])/2, (b[1]+b[3])/2
+    if not directed:
+        # Branch in the empty gutter so an outer leaf cannot cross its neighbour.
+        gutter = (a[3]+b[1])/2
+        draw.line([(ax,a[3]), (ax,gutter), (bx,gutter), (bx,b[1])], fill=color, width=2)
+        return
+    dx, dy = bx-ax, by-ay
+    def extent(rect):
+        return .5/max(abs(dx)/(rect[2]-rect[0]), abs(dy)/(rect[3]-rect[1]))
+    start, end = extent(a), extent(b)
+    tx, ty = bx-end*dx, by-end*dy
+    draw.line((ax+start*dx, ay+start*dy, tx, ty), fill=color, width=2)
+    length = math.hypot(dx,dy)
+    ux, uy = dx/length, dy/length
+    draw.polygon([(tx,ty),(tx-8*ux+4*uy,ty-8*uy-4*ux),
+                  (tx-8*ux-4*uy,ty-8*uy+4*ux)], fill=color)
+
+
 class SlideCanvasRenderer:
     """
     Renders high-definition, professional 1280x720 educational slides
@@ -121,34 +199,7 @@ class SlideCanvasRenderer:
         self._load_fonts()
 
     def _load_fonts(self):
-        font_names = ["arial.ttf", "segoeui.ttf", "dejavusans.ttf"]
-        code_font_names = ["consola.ttf", "cour.ttf", "dejavusansmono.ttf"]
-
-        self.title_font = None
-        for name in font_names:
-            try:
-                self.title_font = ImageFont.truetype(name, 34)
-                self.body_font = ImageFont.truetype(name, 21)
-                self.cat_font = ImageFont.truetype(name, 15)
-                break
-            except OSError:
-                continue
-
-        if not self.title_font:
-            self.title_font = ImageFont.load_default()
-            self.body_font = ImageFont.load_default()
-            self.cat_font = ImageFont.load_default()
-
-        self.code_font = None
-        for name in code_font_names:
-            try:
-                self.code_font = ImageFont.truetype(name, 19)
-                break
-            except OSError:
-                continue
-
-        if not self.code_font:
-            self.code_font = ImageFont.load_default()
+        self.title_font, self.body_font, self.cat_font, self.code_font = load_slide_fonts()
 
     def render_slide(
         self,
@@ -164,30 +215,32 @@ class SlideCanvasRenderer:
         layout_type: str = "concept_map",
         diagram_nodes: List[str] = None,
         reference_image: str = None,
+        table_rows: List[List[str]] = None,
+        equation: str = "",
     ) -> str:
-        title = _safe_slide_text(title)
+        title = _safe_slide_text(title, self.title_font)
         category = _safe_slide_text(category).replace(" ", "_")
-        bullets = [_safe_slide_text(bullet) for bullet in (bullets or [])]
+        bullets = [_safe_slide_text(bullet, self.body_font) for bullet in (bullets or [])]
         visual_query = _safe_slide_text(visual_query)
-        diagram_nodes = [_safe_slide_text(node) for node in (diagram_nodes or [])]
+        diagram_nodes = [_safe_slide_text(node, self.cat_font) for node in (diagram_nodes or [])]
+        rows = limited(table_rows, 6, "rows") if isinstance(table_rows, (list, tuple)) else []
+        table_rows = [
+            [_safe_slide_text(str(cell), self.cat_font) for cell in row[:3]] for row in rows
+            if isinstance(row, (list, tuple)) and len(row) >= 2
+            and all(isinstance(cell, (str, int, float)) for cell in row[:3])
+        ]
+        if len(table_rows) < 2 or any(len(row) != len(table_rows[0]) or not all(row) for row in table_rows):
+            table_rows = []
+        equation = _safe_slide_text(equation, self.code_font) if isinstance(equation, str) else ""
         topic_name = _safe_slide_text(topic_name)
-        code_snippet = _safe_slide_text(code_snippet)
+        code_lines = code_snippet.expandtabs(4).splitlines() if isinstance(code_snippet, str) else []
         theme = CATEGORY_THEMES.get(category, CATEGORY_THEMES["INTRO_OVERVIEW"])
 
-        img = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), theme["bg"])
-        draw = ImageDraw.Draw(img)
-
-        # ── 0. Gradient Background Overlay ──
-        # Subtle diagonal gradient from bg color to a lighter shade
         bg_r, bg_g, bg_b = theme["bg"]
         accent_r, accent_g, accent_b = theme["accent"]
-        for y in range(SLIDE_HEIGHT):
-            # Blend factor: 0 at top → 0.08 at bottom (very subtle)
-            blend = (y / SLIDE_HEIGHT) * 0.08
-            r = int(bg_r + (accent_r - bg_r) * blend)
-            g = int(bg_g + (accent_g - bg_g) * blend)
-            b = int(bg_b + (accent_b - bg_b) * blend)
-            draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b))
+        img = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), theme["bg"])
+        ImageDraw.Draw(img).rectangle((0, 696, SLIDE_WIDTH, 720), fill=theme["accent"])
+        draw = ImageDraw.Draw(img)
 
         # ── 0b. Decorative Corner Accent Circles ──
         # Top-right large soft circle
@@ -208,9 +261,9 @@ class SlideCanvasRenderer:
         blend_b2 = int(bg_b * 0.9 + accent_b * 0.1)
         draw.ellipse([-40, 550, 140, 730], fill=(blend_r2, blend_g2, blend_b2))
 
-        # ── 1. Slide Main Title (Category badge removed for cleaner visuals) ──
-        draw.text((60, 42), title, fill=theme["text_white"], font=self.title_font)
-
+        face, lines, step = fit_label(title, self.title_font, 1150, 79)
+        for i, line in enumerate(lines):
+            draw.text((60, 80 - (len(lines)-i)*step), line, anchor="lt", fill=theme["text_white"], font=face)
         # ── 1b. Accent Separator Line ──
         draw.line([(60, 88), (420, 88)], fill=theme["accent"], width=3)
         # Fading tail
@@ -222,168 +275,213 @@ class SlideCanvasRenderer:
             draw.line([(420 + i, 88), (420 + i, 90)], fill=(r, g, b))
 
         # ── 2. Content Layout Cards ──
-        has_code = bool(code_snippet and str(code_snippet).strip() and str(code_snippet).strip().lower() != "null")
-        has_right_panel = bool(has_code or reference_image or visual_query or diagram_nodes)
-        has_visual_map = bool((visual_query or diagram_nodes) and not has_code and not reference_image)
-        left_card_width = 640 if has_right_panel else 900
-        # Card with subtle glow effect
-        draw.rounded_rectangle([56, 101, 64 + left_card_width, 664], radius=16,
-                               fill=theme["card_bg"], outline=None)
-        draw.rounded_rectangle([60, 105, 60 + left_card_width, 660], radius=14,
-                               fill=theme["card_bg"], outline=(51, 65, 85), width=1)
+        has_code = bool(code_lines and code_snippet.strip().lower() not in ("", "null"))
+        bullets = limited(list(dict.fromkeys(b for b in bullets if b)), 6, "bullets")
+        nodes = limited([n for n in diagram_nodes if n], 8, "nodes")
+        media = has_code or bool(reference_image)
+        requested = slide_layout(layout_type)
+        if requested in RELATION_LAYOUTS:
+            # Each data row supplies its own subject, relationship and object.
+            if not table_rows or [cell.casefold() for cell in table_rows[0]] != ["source", "relation", "target"]:
+                requested = "comparison_table" if table_rows else "concept_cards"
+        if requested == "cycle" and len(nodes) < 3:
+            requested = "concept_cards"
+        native = (requested in RELATION_LAYOUTS or
+                  bool(nodes) and requested in DIAGRAM_LAYOUTS)
+        layout_type = requested if native else _layout(requested, category, bullets, nodes, table_rows,
+                                                      equation, media)
+        comparison_formula = equation and layout_type in {"comparison_table", "comparison_cards"} and table_rows
+        left_reference = has_code and reference_image and not (nodes or table_rows or equation)
+        accent, white = theme["accent"], theme["text_white"]
 
-        # Category-specific bullet icon
-        BULLET_SHAPES = {
-            "INTRO_OVERVIEW": "circle",
-            "KEY_CONCEPTS": "diamond",
-            "ARCHITECTURE_STRUCTURE": "square",
-            "WORKFLOW_PROCESS": "triangle",
-            "PRACTICAL_EXAMPLE": "diamond",
-            "BENEFITS_COMPARISON": "square",
-            "SUMMARY_CONCLUSION": "circle",
-        }
-        bullet_shape = BULLET_SHAPES.get(category, "circle")
+        def draw_label(box, text, font, color=white):
+            x, y, right, bottom = box
+            face, lines, step = fit_label(text, font, right-x, bottom-y)
+            top = (y + bottom - len(lines)*step) / 2
+            for i, line in enumerate(lines):
+                draw.text((x, top+i*step), line, font=face, fill=color, anchor="lt")
 
-        # Render Bullet Points with word wrapping
-        bullet_y = 145
-        max_bullet_w = left_card_width - 80
-
-        for b_idx, bullet in enumerate(bullets[:4]):  # Limit to max 4 bullet points per slide
-            bullet_clean = re.sub(r'[*`_~]', '', str(bullet)).strip()
-            if not bullet_clean:
-                continue
-
-            # Draw the bullet with geometry, avoiding font-dependent symbol glyphs.
-            icon_x, icon_y = 92, bullet_y + 12
-            if bullet_shape == "diamond":
-                draw.polygon([(icon_x, icon_y - 6), (icon_x + 6, icon_y), (icon_x, icon_y + 6), (icon_x - 6, icon_y)], fill=theme["accent"])
-            elif bullet_shape == "square":
-                draw.rectangle((icon_x - 5, icon_y - 5, icon_x + 5, icon_y + 5), fill=theme["accent"])
-            elif bullet_shape == "triangle":
-                draw.polygon([(icon_x, icon_y - 6), (icon_x + 6, icon_y + 5), (icon_x - 6, icon_y + 5)], fill=theme["accent"])
-            else:
-                draw.ellipse((icon_x - 5, icon_y - 5, icon_x + 5, icon_y + 5), fill=theme["accent"])
-
-            # Word wrap long bullet strings
-            words = bullet_clean.split()
-            lines, current_line = [], ""
-            for word in words:
-                test_str = f"{current_line} {word}".strip()
-                bbox = draw.textbbox((0, 0), test_str, font=self.body_font)
-                if bbox[2] - bbox[0] > max_bullet_w:
-                    lines.append(current_line)
-                    current_line = word
+        def cards(items, zone, columns, style="concept_cards"):
+            for i, (x, y, right, bottom) in enumerate(_grid(zone, len(items), columns)):
+                hero = style == "title_visual" and i == 0
+                draw.rounded_rectangle((x,y,right,bottom), radius=14,
+                                       fill=theme["badge_bg"] if hero else theme["card_bg"],
+                                       outline=accent if hero else (51,65,85))
+                left = x + 20
+                if style in ("timeline", "process_steps"):
+                    number = f"{i+1:02d}"
+                    draw.text((left,y+8), number, font=self.cat_font, fill=accent, anchor="lt")
+                    if style == "timeline":
+                        y += 16 + self.cat_font.getbbox(number, anchor="lt")[3]
+                        draw.line((x+10,y,right-10,y), fill=accent, width=2)
+                        draw.ellipse((left,y-5,left+10,y+5), fill=accent)
+                        y += 12
+                    else:
+                        y += 22
+                elif style == "summary_cards":
+                    draw.rounded_rectangle((left,y+10,right-20,y+14), radius=2, fill=accent)
+                    y += 16
                 else:
-                    current_line = test_str
-            if current_line:
-                lines.append(current_line)
+                    inset = min(14, max(0, (bottom-y-4)//2))
+                    if bottom-y > 8:
+                        draw.rounded_rectangle((x+9,y+inset,x+12,bottom-inset), radius=2, fill=accent)
+                font = self.title_font if hero or (style == "summary_cards" and len(items) <= 2) else self.body_font
+                draw_label((left,y+8,right-16,bottom-8), items[i], font)
 
-            for line in lines[:3]:  # Max 3 wrapped lines per bullet
-                draw.text((115, bullet_y), line, fill=theme["text_white"], font=self.body_font)
-                bullet_y += 32
-            bullet_y += 20
+        def supporting(items):
+            columns = 3 if len(items) in (3, 5, 6) else min(2, len(items))
+            if items:
+                narrow = has_code and reference_image and not left_reference
+                cards(items, (60,435,695,660) if narrow else BOTTOM_STRIP, columns)
+
+        def draw_equation(box):
+            x, y, right, bottom = box
+            draw.rounded_rectangle(box, radius=14, fill=theme["card_bg"], outline=(51, 65, 85))
+            draw.text((x+20, y+20), "KEY RELATION", fill=accent, font=self.cat_font)
+            face, lines, step = fit_label(equation, self.code_font, right-x-40, bottom-y-70)
+            start = (y+bottom+30-len(lines)*step)/2
+            for i, line in enumerate(lines):
+                draw.text(((x+right)/2, start+i*step), line, anchor="mt", fill=white, font=face)
+
+        has_visual_map = layout_type not in CARD_LAYOUTS and layout_type != "split"
+        panel = (60,105,695,415) if media else TOP_HERO
+        if native:
+            if requested in RELATION_LAYOUTS:
+                details = nodes.copy()
+            else:
+                details = [" | ".join(row) for row in table_rows]
+            if equation:
+                details.append(equation)
+            # Give factual rows and explanations separate space; preserve row order.
+            notes = [b for b in bullets if b not in details]
+            if details and notes:
+                strip = (60,435,695,660) if has_code and reference_image else BOTTOM_STRIP
+                groups = (notes, details)
+                boxes = list(_grid(strip, 2, 2))
+                def line_heights(items, width):
+                    heights = []
+                    for item in items:
+                        _, lines, step = fit_label(item, self.body_font, width-24, SLIDE_HEIGHT, warn=False)
+                        heights.append(len(lines)*step + 4)
+                    return heights
+                heights = [line_heights(items, r-x) for items,(x,y,r,b) in zip(groups,boxes)]
+                if not media and any(sum(h) > strip[3]-strip[1]-16 for h in heights):
+                    boxes = list(_grid(LEFT_MAIN, 2, 1))
+                    panel = RIGHT_TOP
+                    heights = [line_heights(items, r-x) for items,(x,y,r,b) in zip(groups,boxes)]
+                for items, box, sizes in zip(groups, boxes, heights):
+                    x, y, right, bottom = box
+                    draw.rounded_rectangle(box, radius=14, fill=theme["card_bg"])
+                    top = y+8
+                    spare = bottom-y-16-sum(sizes)
+                    for i, (item, size) in enumerate(zip(items, sizes)):
+                        height = size + spare/len(items) if spare >= 0 else (bottom-y-16)/len(items)
+                        header = items is details and table_rows and requested not in RELATION_LAYOUTS and i == 0
+                        draw_label((x+12,top,right-12,top+height-3), item, self.body_font, accent if header else white)
+                        top += height
+            else:
+                supporting(notes or details)
+        elif layout_type == "split" and (nodes or equation or table_rows):
+            # Retain row membership and order beside the media.
+            details = nodes + (["   |   ".join(row) for row in table_rows]) + ([equation] if equation else [])
+            cards(details, (60,105,695,415), 2 if len(details) > 4 else 1)
+            supporting(bullets)
+        elif layout_type == "comparison_cards" and table_rows:
+            for box, column in zip(_grid(RIGHT_TOP if comparison_formula else TOP_HERO, 2, 2), zip(*table_rows)):
+                draw.rounded_rectangle(box, radius=14, fill=theme["card_bg"], outline=(51,65,85))
+                x, y, right, bottom = box
+                pitch = (bottom-y-20) // len(column)
+                for i, value in enumerate(column):
+                    top = y + 10 + i*pitch
+                    draw_label((x+20,top,right-20,top+pitch-3), value, self.body_font, accent if i == 0 else white)
+            supporting(bullets)
+        elif comparison_formula or left_reference:
+            supporting(bullets)
+        elif layout_type in CARD_LAYOUTS:
+            primary = nodes or bullets
+            if layout_type == "title_visual" and primary:
+                cards(nodes or bullets[:1], TOP_HERO, min(4, len(nodes)) or 1, layout_type)
+                supporting(bullets if nodes else bullets[1:])
+            elif nodes or layout_type in ("timeline", "process_steps", "comparison_cards"):
+                columns = len(primary) if len(primary) <= 4 else (len(primary)+1)//2
+                cards(primary, TOP_HERO, max(1, columns), layout_type)
+                if nodes:
+                    supporting(bullets)
+            elif layout_type == "summary_cards" and len(bullets) >= 2:
+                cards(bullets[:2], TOP_HERO, 2, layout_type)
+                supporting(bullets[2:])
+            else:
+                dense = any(len(b) > 95 for b in bullets)
+                if not dense and len(bullets) <= 3:
+                    cards(bullets, TOP_HERO, max(1, len(bullets)), layout_type)
+                else:
+                    cards(bullets, FULL_SAFE, 1 if dense else 2, layout_type)
+        else:
+            callout = not (has_code and reference_image) and len(bullets) >= 3 and len(bullets[-1]) <= 60
+            if callout:
+                cards(bullets[-1:], RIGHT_BOT_SAFE, 1)
+            items = bullets[:-1] if callout else bullets
+            cards(items, LEFT_MAIN, 1)
+
+        if comparison_formula:
+            draw_equation((60,105,695,415))
 
         # ── 3. Structured Diagram (Right Column, upper slot y=105..415) ──
-        if has_visual_map:
-            panel = (730, 105, 1220, 415)
-            draw.rounded_rectangle(panel, radius=14, fill=theme["card_bg"], outline=(51, 65, 85), width=1)
-            draw.text((750, 118), layout_type.replace("_", " ").upper(), fill=theme["accent"], font=self.cat_font)
-            labels = [str(label)[:36] for label in (diagram_nodes or [])[:4] if str(label).strip()]
-            if not labels:
-                ignored = {"educational", "diagram", "image", "photo", "illustration", "show", "about", "with", "from", "the", "and"}
-                title_terms = {word.lower().strip(".,:;!?()[]") for word in title.split()}
-                labels = [
-                    word for word in re.findall(r"[A-Za-z0-9+#.-]+", visual_query)
-                    if len(word) > 2 and word.lower() not in ignored and word.lower() not in title_terms
-                ][:4]
-            labels = labels or [title[:24], "Key idea", "Result"]
+        if has_visual_map and layout_type == "comparison_table" and table_rows:
+            draw.rounded_rectangle((730, 105, 1220, 415), radius=14, fill=theme["card_bg"], outline=(51, 65, 85), width=1)
+            draw.text((750, 116), "COMPARISON", fill=theme["accent"], font=self.cat_font)
+            rows = table_rows
+            columns = min(3, max(len(row) for row in rows))
+            x0, y0, width, row_h = 746, 148, 458, min(62, 256 // len(rows))
+            col_w = width / columns
+            for ri, row in enumerate(rows):
+                for ci in range(columns):
+                    x1, y1 = x0 + ci * col_w, y0 + ri * row_h
+                    x2, y2 = x0 + (ci + 1) * col_w, y1 + row_h
+                    draw.rectangle((x1, y1, x2, y2), fill=theme["badge_bg"] if ri == 0 else theme["code_bg"], outline=(51, 65, 85), width=1)
+                    value = row[ci] if ci < len(row) else ""
+                    face, lines, step = fit_label(value, self.cat_font, col_w - 12, row_h - 6)
+                    for li, line in enumerate(lines):
+                        draw.text((x1 + 6, y1 + 3 + li * step), line, anchor="lt", fill=theme["text_white"], font=face)
+        elif has_visual_map and layout_type == "equation" and equation:
+            draw_equation(RIGHT_TOP)
+        elif has_visual_map:
+            x, y, right, bottom = panel
+            draw.rounded_rectangle(panel, radius=14, fill=theme["card_bg"])
+            draw.text((x+16,y+10), layout_type.replace("_"," ").upper(), fill=accent, font=self.cat_font)
+            zone = (x+14,y+40,right-14,bottom-12)
 
             def draw_node(box, label):
-                draw.rounded_rectangle(box, radius=10, fill=theme["badge_bg"], outline=theme["accent"], width=2)
-                lines = [label[i:i + 22] for i in range(0, len(label), 22)][:2]
-                text_y = (box[1] + box[3]) / 2 - len(lines) * 9
-                for line in lines:
-                    bounds = draw.textbbox((0, 0), line, font=self.cat_font)
-                    draw.text(((box[0] + box[2] - bounds[2] + bounds[0]) / 2, text_y), line,
-                              fill=theme["text_white"], font=self.cat_font)
-                    text_y += 18
+                draw.rounded_rectangle(box, radius=8, fill=theme["badge_bg"], outline=theme["accent"], width=2)
+                x, y, right, bottom = box
+                face, lines, step = fit_label(label, self.cat_font, right-x-12, bottom-y-6)
+                top = (y + bottom - len(lines)*step) / 2
+                for i, line in enumerate(lines):
+                    draw.text(((x+right)/2, top+i*step), line, anchor="mt", fill=theme["text_white"], font=face)
 
-            if layout_type == "flowchart":
-                boxes = [(800, 148 + i * 64, 1150, 198 + i * 64) for i in range(min(len(labels), 4))]
-                for previous, current in zip(boxes, boxes[1:]):
-                    x = (previous[0] + previous[2]) // 2
-                    draw.line((x, previous[3], x, current[1] - 4), fill=theme["accent"], width=2)
-                    draw.polygon([(x - 5, current[1] - 8), (x + 5, current[1] - 8), (x, current[1] - 2)], fill=theme["accent"])
-                for box, label in zip(boxes, labels):
-                    draw_node(box, label)
-            elif layout_type == "cycle":
-                positions = [(840, 210), (1110, 210), (1110, 335), (840, 335)]
-                positions = positions[:len(labels)]
-                for start, end in zip(positions, positions[1:] + positions[:1]):
-                    draw.line((start[0], start[1], end[0], end[1]), fill=theme["accent"], width=2)
-                for (cx, cy), label in zip(positions, labels):
-                    draw_node((cx - 65, cy - 25, cx + 65, cy + 25), label)
-            elif layout_type in {"semantic_triple", "triple"} or any(k in f"{title} {visual_query}".lower() for k in ("triple", "rdf", "predicate", "sparql")):
-                draw.text((750, 118), "SEMANTIC TRIPLE (RDF DATA MODEL)", fill=theme["accent"], font=self.cat_font)
-                def draw_triple_row(y_center, subj_text, pred_text, obj_text, is_schema=False):
-                    box_h = 42
-                    s_box = [745, y_center - box_h // 2, 875, y_center + box_h // 2]
-                    s_bg = theme["badge_bg"] if not is_schema else (24, 34, 52)
-                    s_border = theme["accent"] if not is_schema else (100, 116, 139)
-                    draw.rounded_rectangle(s_box, radius=8, fill=s_bg, outline=s_border, width=2 if not is_schema else 1)
-                    s_bounds = draw.textbbox((0, 0), subj_text, font=self.cat_font)
-                    draw.text(((s_box[0] + s_box[2] - s_bounds[2] + s_bounds[0]) / 2, y_center - 9), subj_text, fill=theme["text_white"], font=self.cat_font)
-
-                    arrow_start_x = 880
-                    arrow_end_x = 1070
-                    draw.line([(arrow_start_x, y_center), (arrow_end_x, y_center)], fill=theme["accent"], width=2)
-                    draw.polygon([(arrow_end_x - 6, y_center - 5), (arrow_end_x + 2, y_center), (arrow_end_x - 6, y_center + 5)], fill=theme["accent"])
-
-                    p_bounds = draw.textbbox((0, 0), pred_text, font=self.cat_font)
-                    p_w = max(p_bounds[2] - p_bounds[0] + 16, 68)
-                    p_center_x = (arrow_start_x + arrow_end_x) // 2
-                    p_box = [p_center_x - p_w // 2, y_center - 13, p_center_x + p_w // 2, y_center + 13]
-                    p_color = (251, 146, 60) if not is_schema else (148, 163, 184)
-                    draw.rounded_rectangle(p_box, radius=6, fill=(15, 23, 42), outline=p_color, width=1)
-                    draw.text(((p_box[0] + p_box[2] - p_bounds[2] + p_bounds[0]) / 2, y_center - 9), pred_text, fill=p_color, font=self.cat_font)
-
-                    o_box = [1075, y_center - box_h // 2, 1205, y_center + box_h // 2]
-                    o_border = (52, 211, 153) if not is_schema else (100, 116, 139)
-                    draw.rounded_rectangle(o_box, radius=8, fill=s_bg, outline=o_border, width=2 if not is_schema else 1)
-                    o_bounds = draw.textbbox((0, 0), obj_text, font=self.cat_font)
-                    draw.text(((o_box[0] + o_box[2] - o_bounds[2] + o_bounds[0]) / 2, y_center - 9), obj_text, fill=theme["text_white"], font=self.cat_font)
-
-                draw_triple_row(170, "Subject", "predicate", "Object", is_schema=True)
-                subj1 = labels[0] if len(labels) > 0 and labels[0] != title[:24] else "Marie Curie"
-                pred1 = labels[1] if len(labels) > 1 else "won"
-                obj1 = labels[2] if len(labels) > 2 else "Nobel Prize"
-                draw_triple_row(236, subj1, pred1, obj1)
-                subj2 = obj1
-                pred2 = labels[3] if len(labels) > 3 else "field"
-                obj2 = "Physics" if subj2 == "Nobel Prize" else "Knowledge"
-                draw_triple_row(302, subj2, pred2, obj2)
-
-                draw.rounded_rectangle([745, 350, 1205, 390], radius=6, fill=(15, 23, 42), outline=(51, 65, 85), width=1)
-                summary_text = "Nodes = Entities (S, O)  |  Edges = Predicates (P)"
-                sum_b = draw.textbbox((0, 0), summary_text, font=self.cat_font)
-                draw.text(((745 + 1205 - sum_b[2] + sum_b[0]) / 2, 362), summary_text, fill=theme["text_muted"], font=self.cat_font)
+            if layout_type in RELATION_LAYOUTS:
+                # Row zero contains the table headings, as in comparison_table.
+                labels = [value for row in table_rows[1:] for value in row]
             else:
-                center = (975, 275)
-                satellites = [(840, 205), (1110, 205), (840, 345), (1110, 345)][:max(0, len(labels) - 1)]
-                for position in satellites:
-                    draw.line((*center, *position), fill=theme["accent"], width=2)
-                draw_node((center[0] - 80, center[1] - 32, center[0] + 80, center[1] + 32), labels[0])
-                for (cx, cy), label in zip(satellites, labels[1:]):
-                    draw_node((cx - 65, cy - 25, cx + 65, cy + 25), label)
+                labels = nodes
+            boxes, links = _diagram_geometry(layout_type, len(labels), zone)
+            for source, target in links:
+                _connector(draw, boxes[source], boxes[target], accent, layout_type != "concept_map")
+            for rect, text in zip(boxes, labels):
+                draw_node(rect, text)
 
         # ── 3b. Reference Image / Photo Slot (Right Column, upper slot y=105..415) ──
         if reference_image:
             try:
                 with Image.open(reference_image) as source:
-                    source = ImageOps.fit(source.convert("RGB"), (490, 310))
-                    mask = Image.new("L", source.size, 0)
-                    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 489, 309), radius=14, fill=255)
-                    img.paste(source, (730, 105), mask)
+                    if left_reference:
+                        slot = (60,105,695,415) if bullets else LEFT_MAIN
+                    else:
+                        slot = RIGHT_BOT_SAFE if has_code else RIGHT_TOP
+                    x, y, right, bottom = slot
+                    source = ImageOps.contain(source.convert("RGB"), (right-x-12,bottom-y-12))
+                    draw.rounded_rectangle(slot, radius=14, fill=theme["card_bg"])
+                    img.paste(source, ((x+right-source.width)//2, (y+bottom-source.height)//2))
             except (OSError, ValueError):
                 pass
 
@@ -404,16 +502,32 @@ class SlideCanvasRenderer:
                                    fill=theme["code_bg"], outline=(30, 41, 59), width=1)
 
             # Line numbers + Code Text
-            code_lines = str(code_snippet).strip().split("\n")
             code_y = 168
-            for line_num, line in enumerate(code_lines[:7], 1):  # Limit to 7 lines
+            visible = code_lines[:7]
+            overflow = len(code_lines) > len(visible)
+            if overflow:
+                visible.append("...")
+            code_width = 1200 - right_x - 68
+            for line_num, line in enumerate(visible, 1):
+                if draw.textlength(line, font=self.code_font) > code_width:
+                    overflow = True
+                    low, high = 0, len(line)
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        if draw.textlength(line[:mid] + "...", font=self.code_font) <= code_width:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    line = line[:low] + "..."
                 # Line number in muted color
                 draw.text((right_x + 28, code_y), str(line_num).rjust(2),
                           fill=theme["text_muted"], font=self.code_font)
                 # Code text
-                draw.text((right_x + 60, code_y), line[:42],
+                draw.text((right_x + 60, code_y), line,
                           fill=(226, 232, 240), font=self.code_font)
                 code_y += 30
+            if overflow:
+                logging.warning("Code snippet exceeds available slide space")
 
         # ── 5. Presenter Video Frame Slot (Bottom-Right, y=435..660, non-overlapping) ──
         draw.rounded_rectangle([965, 435, 1220, 660], radius=14,
@@ -434,8 +548,8 @@ class SlideCanvasRenderer:
         # ── 7. Topic Footer Watermark ──
         if topic_name:
             footer_text = topic_name.upper()
-            footer_bbox = draw.textbbox((0, 0), footer_text, font=self.cat_font)
-            draw.text((30, 699), footer_text, fill=theme["bg"], font=self.cat_font)
+            face, lines, _ = fit_label(footer_text, self.cat_font, 1150-(pw if total_slides else 0), 17)
+            draw.text((30, 699), lines[0], anchor="lt", fill=theme["bg"], font=face)
 
         # Save slide image file
         img.save(save_path, "JPEG", quality=95)
@@ -480,7 +594,7 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
         code_snippet = entry.get("code_snippet")
         visual_query = entry.get("visual_query") or f"{title} educational diagram"
         diagram_nodes = entry.get("diagram_nodes") or []
-        layout_type = "flowchart" if category == "ARCHITECTURE_STRUCTURE" else entry.get("layout_type", "concept_map")
+        layout_type = entry.get("layout_type") or "concept_cards"
 
         file_path = os.path.join(save_dir, f"{chunk_id}.jpg")
         selected = None
@@ -506,6 +620,8 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
                     search_data["source"] = attribution
             except Exception as error:
                 search_data["rejected"].append(f"provider error: {error}")
+        retrieval_seconds = time.monotonic() - search_started
+        render_started = time.monotonic()
         renderer.render_slide(
             title=title,
             category=category,
@@ -518,8 +634,11 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
             visual_query=visual_query,
             layout_type=layout_type,
             diagram_nodes=diagram_nodes,
+            table_rows=entry.get("table_rows", []),
+            equation=entry.get("equation", ""),
             reference_image=str(selected) if selected else None,
         )
+        render_seconds = time.monotonic() - render_started
 
         scene_id = entry.get("scene_id")
         if scene_id is None:
@@ -550,12 +669,16 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
             "attribution": attribution.get("attribution") if attribution else None,
             "retrieved_at": attribution.get("retrieved_at") if attribution else None,
             "attempt_count": search_data["attempt_count"],
-            "retrieval_latency_seconds": round(time.monotonic() - search_started, 3),
+            "retrieval_latency_seconds": round(retrieval_seconds, 3),
+            "slide_render_latency_seconds": round(render_seconds, 3),
             "rejected_candidates": search_data["rejected"],
             "fallback_used": not bool(selected or animated_media_path),
             "fallback_reason": "; ".join(search_data["rejected"]) if not (selected or animated_media_path) and search_data["rejected"] else ("image_search_disabled_for_scene" if not (selected or animated_media_path) and not entry.get("image_search_enabled", True) else ("no_candidate_passed_validation" if not (selected or animated_media_path) else None)),
+            "title": title, "bullets": bullets, "category": category,
+            "code_snippet": code_snippet,
             "layout_type": layout_type,
             "diagram_nodes": diagram_nodes,
+            "table_rows": entry.get("table_rows", []), "equation": entry.get("equation", ""),
             "content_source": entry.get("content_source", "provided_slide_spec"),
             "image_search_used": bool(selected or animated_media_path),
         })

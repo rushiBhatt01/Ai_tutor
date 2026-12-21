@@ -18,8 +18,9 @@ from typing import Optional
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
-from functions.script.storyboard_schema import Scene, Storyboard
-from functions.visual.visual_routing import route_storyboard
+from functions.script.storyboard_schema import Scene, Storyboard, STORYBOARD_ANIMATION_GUIDANCE, storyboard_response_format
+from functions.visual.visual_routing import route_storyboard, semantic_animation_enabled
+from functions.script.llm_providers import storyboard_generation_options
 from functions.script.cerebras_client import (
     resolve_cerebras_api_key,
     generate_cerebras_completion,
@@ -63,8 +64,6 @@ def generate_fallback_storyboard(topic_name: str, script: str) -> Storyboard:
     """
     Deterministically partition script into 3–5 scenes using sentence boundaries.
     Guarantees a valid Storyboard instance even if LLM is completely unavailable.
-    For technical topics, assigns visual_type='manim' and a structured manim_spec
-    to the core walkthrough scene for dynamic animation.
     """
     sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', script.strip()) if s.strip()]
     if not sentences:
@@ -73,18 +72,6 @@ def generate_fallback_storyboard(topic_name: str, script: str) -> Storyboard:
     # Target 3–5 scenes
     target_scenes = max(3, min(5, len(sentences)))
     chunk_size = max(1, len(sentences) // target_scenes)
-
-    lower_topic = topic_name.casefold()
-    algorithm_type = (
-        "bfs" if "bfs" in lower_topic or "breadth-first" in lower_topic or "breadth first" in lower_topic else
-        "dfs" if "dfs" in lower_topic or "depth-first" in lower_topic or "depth first" in lower_topic else
-        "binary_search" if "binary" in lower_topic and "search" in lower_topic else
-        "linear_search" if "linear" in lower_topic and "search" in lower_topic else
-        "merge_sort" if "merge" in lower_topic and "sort" in lower_topic else
-        "bubble_sort" if "bubble" in lower_topic and "sort" in lower_topic else
-        "bubble_sort" if "sort" in lower_topic else None
-    )
-    manim_scene_idx = 1 if (algorithm_type and target_scenes > 2) else (0 if algorithm_type else -1)
 
     scenes = []
     for idx in range(target_scenes):
@@ -107,25 +94,6 @@ def generate_fallback_storyboard(topic_name: str, script: str) -> Storyboard:
         word_count = len(narration.split())
         estimated_secs = max(3, min(90, int(word_count / 2.5)))
 
-        visual_type = "slide"
-        manim_spec = None
-
-        if idx == manim_scene_idx:
-            visual_type = "manim"
-            manim_spec = {
-                "topic_type": algorithm_type,
-                "scene_title": f"{title[:40]} Animation",
-                "steps": ["A", "B", "C", "D", "E"] if algorithm_type in {"bfs", "dfs"} else [],
-                **({
-                    "nodes": ["A", "B", "C", "D", "E"],
-                    "edges": [["A", "B"], ["A", "C"], ["B", "D"], ["B", "E"]],
-                    "start": "A",
-                } if algorithm_type in {"bfs", "dfs"} else {
-                    "values": [6, 2, 8, 4, 3, 7] if algorithm_type == "merge_sort" else ([6, 2, 8, 4, 1] if algorithm_type in {"bubble_sort", "sort", "sorting"} else [2, 4, 6, 8, 10, 12, 14]),
-                    **({"target": 12} if algorithm_type in {"binary_search", "linear_search"} else {})
-                }),
-            }
-
         scenes.append(Scene(
             scene_id=idx,
             key_concept=title[:160],
@@ -134,8 +102,7 @@ def generate_fallback_storyboard(topic_name: str, script: str) -> Storyboard:
             visual_query=f"{topic_name} {title[:60]} educational diagram"[:180],
             on_screen_text=title[:120],
             estimated_seconds=estimated_secs,
-            visual_type=visual_type,
-            manim_spec=manim_spec,
+            visual_type="slide",
         ))
 
     return route_storyboard(Storyboard(title=topic_name[:120], scenes=scenes))
@@ -155,11 +122,7 @@ RULES:
 - Include a concise "learning_objective" for what the learner should understand from each scene.
 - visual_query must be 2 to 4 literal, factual search keywords directly naming the real-world object, hardware component, or concept (e.g. "RTX 4090 graphics card", "GPU cooling heatsink", "computer motherboard"). NEVER use metaphors, analogies (e.g. painting, supercar engines, running shoes), or prompt words like "illustration of", "photorealistic", "side by side comparison". Stock photo libraries fail on metaphors.
 - estimated_seconds should reflect spoken word count (~2.5 words/second).
-- Use "visual_type": "manim" only for a scene that explains BFS, DFS, binary search, linear search, merge sort, or bubble sort.
-  Provide a "manim_spec" with the matching "topic_type" ("bfs", "dfs", "binary_search", "linear_search", "merge_sort", or
-  "bubble_sort") and the required input data: graph algorithms need "nodes", "edges", and "start";
-  search algorithms need "values" and "target"; sorting algorithms need "values". A technical topic by itself is not
-  a reason to animate. Use "visual_type": "slide" and "manim_spec": null for other scenes.
+- Use "visual_type": "slide" for static educational visuals.
 
 OUTPUT FORMAT (strict JSON object):
 {{
@@ -173,8 +136,7 @@ OUTPUT FORMAT (strict JSON object):
       "visual_query": "...",
       "on_screen_text": "...",
       "estimated_seconds": 20,
-      "visual_type": "slide",
-      "manim_spec": null
+      "visual_type": "slide"
     }}
   ]
 }}
@@ -208,7 +170,12 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
       3. Fall back to Gemini if Cerebras is unavailable.
       4. Fall back to deterministic chunker if all LLM attempts fail.
     """
+    animation_enabled = semantic_animation_enabled()
     prompt = _PLANNER_PROMPT_TEMPLATE.format(topic_name=topic_name, script=script)
+    if animation_enabled:
+        prompt += "\n" + STORYBOARD_ANIMATION_GUIDANCE
+    response_format = storyboard_response_format(True) if animation_enabled else None
+    generation_options = storyboard_generation_options(animation_enabled)
 
     # ── Attempt 1: Cerebras llama3.1-8b (Lowest credit consumption) ──
     cerebras_key = resolve_cerebras_api_key()
@@ -220,8 +187,9 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
                 system_prompt="You are an expert storyboard planner that outputs valid JSON matching the exact schema.",
                 model=CEREBRAS_DEFAULT_MODEL,
                 temperature=0.2,
-                max_tokens=3500,
+                **generation_options,
                 json_mode=True,
+                response_format=response_format,
                 api_key=cerebras_key,
             )
             if raw_json:
@@ -230,6 +198,8 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
                     print(f"[Cerebras OK] Storyboard generated: {len(storyboard.scenes)} scenes for '{topic_name}' via Cerebras")
                     return route_storyboard(storyboard)
                 except (ValidationError, ValueError, json.JSONDecodeError) as first_error:
+                    if animation_enabled:
+                        return route_storyboard(generate_fallback_storyboard(topic_name, script))
                     print(f"[Cerebras Warning] Attempt 1 validation failed: {first_error}. Attempting 1-shot repair...")
                     repair_prompt = f"{prompt}\n\n" + _REPAIR_PROMPT_TEMPLATE.format(error=str(first_error))
                     repair_json = generate_cerebras_completion(
@@ -237,8 +207,9 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
                         system_prompt="You are an expert storyboard planner that outputs valid JSON matching the exact schema.",
                         model=CEREBRAS_DEFAULT_MODEL,
                         temperature=0.1,
-                        max_tokens=3500,
+                        **generation_options,
                         json_mode=True,
+                        response_format=response_format,
                         api_key=cerebras_key,
                     )
                     if repair_json:
@@ -256,13 +227,16 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
             from google.genai import types
 
             client = genai.Client(api_key=gemini_key)
+            gemini_schema = {"response_json_schema": response_format["json_schema"]["schema"]} if response_format else {}
+            gemini_tokens = generation_options["max_tokens"] if animation_enabled else 2000
             response = client.models.generate_content(
                 model="gemini-2.5-flash-lite",
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     temperature=0.2,
-                    max_output_tokens=2000,
+                    max_output_tokens=gemini_tokens,
                     response_mime_type="application/json",
+                    **gemini_schema,
                 ),
             )
             raw_json = response.text.strip() if response.text else ""
@@ -272,6 +246,8 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
                     print(f"✅ Storyboard generated: {len(storyboard.scenes)} scenes for '{topic_name}' via Gemini fallback")
                     return route_storyboard(storyboard)
                 except (ValidationError, ValueError, json.JSONDecodeError) as first_error:
+                    if animation_enabled:
+                        return route_storyboard(generate_fallback_storyboard(topic_name, script))
                     print(f"⚠️ Gemini attempt 1 validation failed: {first_error}. Trying repair...")
                     repair_prompt = _REPAIR_PROMPT_TEMPLATE.format(error=str(first_error))
                     repair_response = client.models.generate_content(
@@ -279,8 +255,9 @@ def create_storyboard(topic_name: str, script: str) -> Storyboard:
                         contents=f"{prompt}\n\n{repair_prompt}",
                         config=types.GenerateContentConfig(
                             temperature=0.1,
-                            max_output_tokens=2000,
+                            max_output_tokens=gemini_tokens,
                             response_mime_type="application/json",
+                            **gemini_schema,
                         ),
                     )
                     repair_json = repair_response.text.strip() if repair_response.text else ""

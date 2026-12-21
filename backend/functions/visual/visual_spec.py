@@ -17,7 +17,7 @@ class VisualSpec(BaseModel):
     scene_id: int = Field(ge=0)
     topic: str = Field(min_length=1, max_length=180)
     visual_goal: str = Field(min_length=1, max_length=500)
-    visual_type: Literal["manim", "web_image", "pillow", "hybrid_image", "hybrid_gif"]
+    visual_type: Literal["web_image", "pillow", "hybrid_image", "hybrid_gif", "semantic_animation"]
     duration_seconds: float = Field(gt=0, le=600)
     width: int = Field(gt=0, le=3840)
     height: int = Field(gt=0, le=2160)

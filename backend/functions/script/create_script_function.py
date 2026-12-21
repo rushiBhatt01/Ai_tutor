@@ -45,7 +45,7 @@ TECHNICAL_ALGORITHM_PATTERNS = [
 
 
 def is_technical_or_algorithmic_topic(topic_name: str) -> bool:
-    """Detect if topic is an algorithmic, data structure, or mathematical concept suitable for Manim animation."""
+    """Detect if topic is an algorithmic, data structure, or mathematical walkthrough concept."""
     if not topic_name:
         return False
     lower = topic_name.lower()
@@ -108,13 +108,12 @@ def create_script(topic_name, level_of_explanation, age, creativity_level, humou
     technical_alignment_guidance = ""
     if is_technical_or_algorithmic_topic(topic_name):
         technical_alignment_guidance = (
-            f"\nTECHNICAL & MANIM VISUAL ALIGNMENT INSTRUCTION:\n"
-            f"Because '{topic_name}' is a technical algorithm or data structure topic, an animated vector visualization "
-            f"(e.g. graph traversal, tree, or array step execution) will run on-screen in synchrony with your words.\n"
+            f"\nTECHNICAL WALKTHROUGH ALIGNMENT INSTRUCTION:\n"
+            f"Because '{topic_name}' is a technical algorithm or data structure topic, visuals will illustrate the execution steps alongside your explanation.\n"
             f"In Section 2 (CORE EXPLANATION) or Section 3 (WALKTHROUGH):\n"
             f"- You MUST provide a structured step-by-step walkthrough using concrete labeled elements (e.g. nodes A, B, C, D, E or array items).\n"
             f"- State the sequence of steps explicitly in order (for example: 'We start by visiting node A. Next, we examine its neighbors B and C. Then, we continue to nodes D and E in level order.').\n"
-            f"- The spoken words MUST match the exact order of elements visited so the animated visual highlights each element in sync with the audio.\n"
+            f"- Keep the spoken order clear and sequential so each step aligns cleanly with the visuals.\n"
         )
 
     # Concise prompt targeting 60-90 seconds of narration (150-225 words)

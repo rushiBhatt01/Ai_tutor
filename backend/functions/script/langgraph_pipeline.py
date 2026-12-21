@@ -6,13 +6,12 @@ stateful, conditional graph that:
 
   1. Classifies the topic (technical vs general) using LLM
   2. Routes to specialized script generation (technical scripts include
-     Manim visual alignment cues)
-  3. Conditionally plans Manim scenes for technical topics
-  4. Generates a validated Storyboard with Manim specs embedded
+     sequential step-by-step walkthrough cues)
+  3. Generates a validated Storyboard and visual plan
 
 Graph topology:
-  START → classify_topic ─┬─ (technical) → generate_technical_script → plan_manim_scenes → generate_storyboard → END
-                          └─ (general)   → generate_general_script ──────────────────────→ generate_storyboard → END
+  START → classify_topic ─┬─ (technical) → generate_technical_script ─┐
+                          └─ (general)   → generate_general_script ───┴─→ generate_storyboard → plan_visuals → END
 """
 
 import json
@@ -25,7 +24,8 @@ from langchain_core.messages import SystemMessage, HumanMessage
 
 from functions.script.llm_providers import invoke_with_fallback
 from functions.script.create_script_function import sanitize_script_for_tts
-from functions.script.storyboard_schema import Storyboard, Scene
+from functions.script.storyboard_schema import Storyboard, Scene, STORYBOARD_ANIMATION_GUIDANCE, storyboard_response_format
+from functions.script.llm_providers import storyboard_generation_options
 from functions.script.create_storyboard_function import (
     generate_fallback_storyboard,
     _parse_and_validate,
@@ -36,6 +36,12 @@ from functions.script.cerebras_client import strip_markdown_code_fences
 # ─────────────────────────────────────────────────────────────────────────────
 # State Schema
 # ─────────────────────────────────────────────────────────────────────────────
+
+_TECHNICAL_TOPIC_TYPES = {
+    "bfs", "dfs", "binary_search", "linear_search",
+    "bubble_sort", "merge_sort", "sorting",
+}
+
 
 class PipelineState(TypedDict):
     """State flowing through the LangGraph script generation pipeline."""
@@ -49,13 +55,10 @@ class PipelineState(TypedDict):
 
     # ── Classification ──
     is_technical: bool
-    topic_type: str  # "bfs", "dfs", "sorting", "binary_search", "graph_traversal", "general"
+    topic_type: str  # "bfs", "dfs", "sorting", "binary_search", "linear_search", "bubble_sort", "merge_sort", "general"
 
     # ── Script ──
     script_text: str
-
-    # ── Manim Planning (populated only for technical topics) ──
-    manim_scenes: List[Dict[str, Any]]
 
     # ── Storyboard ──
     storyboard_json: str  # JSON string of validated Storyboard
@@ -70,7 +73,7 @@ class PipelineState(TypedDict):
 def classify_topic(state: PipelineState) -> dict:
     """
     Uses LLM to classify whether a topic is technical/algorithmic
-    (suitable for Manim visualization) or general.
+    or general.
 
     Returns is_technical flag and topic_type for downstream routing.
     """
@@ -82,16 +85,14 @@ def classify_topic(state: PipelineState) -> dict:
             "You are a topic classifier for an educational video pipeline. "
             "Classify the given topic and respond with ONLY a JSON object.\n\n"
             "Classification rules:\n"
-            "- 'technical' topics are: algorithms, data structures, graph traversal (BFS, DFS), "
-            "sorting algorithms, search algorithms, tree operations, mathematical proofs, "
-            "physics simulations, circuit diagrams, chemical reactions, state machines, "
-            "finite automata, Turing machines, neural network architectures.\n"
-            "- 'general' topics are: history, language, arts, business, social sciences, "
-            "general knowledge, soft skills, cooking, sports, etc.\n\n"
-            "topic_type values for technical: 'bfs', 'dfs', 'graph_traversal', 'tree_traversal', "
-            "'binary_search', 'sorting', 'dynamic_programming', 'linked_list', 'stack_queue', "
-            "'math_proof', 'physics_sim', 'neural_network', 'state_machine', 'generic_algorithm'\n"
-            "topic_type for general: 'general'\n\n"
+            "\"is_technical\": true if step-by-step "
+            "graph/search/sorting algorithms matching one of these types: "
+            "'bfs' (breadth-first search), 'dfs' (depth-first search), 'binary_search', "
+            "'linear_search', 'bubble_sort', 'merge_sort', or 'sorting'.\n"
+            "- ALL other topics — including AI/ML workflows (like Data Annotation, "
+            "Neural Networks, Training Pipelines), software architecture, databases, "
+            "math, physics, history, business, and general concepts — MUST use "
+            "\"is_technical\": false and \"topic_type\": \"general\".\n\n"
             "Output format: {\"is_technical\": true/false, \"topic_type\": \"...\"}"
         )),
         HumanMessage(content=f"Classify this topic: \"{topic}\""),
@@ -102,7 +103,10 @@ def classify_topic(state: PipelineState) -> dict:
         cleaned = strip_markdown_code_fences(response)
         result = json.loads(cleaned)
         is_tech = bool(result.get("is_technical", False))
-        topic_type = result.get("topic_type", "general")
+        topic_type = str(result.get("topic_type", "general") or "general").strip().casefold()
+        if not is_tech or topic_type not in _TECHNICAL_TOPIC_TYPES:
+            is_tech = False
+            topic_type = "general"
         print(f"[LangGraph] [OK] Classification: is_technical={is_tech}, topic_type={topic_type}")
         return {"is_technical": is_tech, "topic_type": topic_type}
     except Exception as e:
@@ -127,14 +131,15 @@ def classify_topic(state: PipelineState) -> dict:
             elif "linear" in lower and "search" in lower:
                 topic_type = "linear_search"
             else:
-                topic_type = "graph_traversal"
+                is_tech = False
+                topic_type = "general"
         else:
             topic_type = "general"
         return {"is_technical": is_tech, "topic_type": topic_type}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Node 2a: Generate Technical Script (with Manim alignment cues)
+# Node 2a: Generate Technical Script (with sequential walkthrough cues)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _build_style_guidance(state: PipelineState) -> tuple:
@@ -186,14 +191,19 @@ def _build_style_guidance(state: PipelineState) -> tuple:
 def generate_technical_script(state: PipelineState) -> dict:
     """
     Generate a script for technical/algorithmic topics with explicit
-    Manim visual alignment cues — step sequences stated in narration order
-    so the animated visualization can sync with audio.
+    step-by-step walkthrough cues stated in narration order.
     """
     topic = state["topic_name"]
     character = state["character_name"]
     age = state["age"]
-    topic_type = state.get("topic_type", "generic_algorithm")
+    topic_type = state.get("topic_type", "general")
     level_string, creativity_string, humour_string = _build_style_guidance(state)
+    is_graph_topic = topic_type in {"bfs", "dfs"}
+    walkthrough_example = (
+        "Use concrete graph nodes (e.g., nodes A, B, C, D, E) and state the exact visitation sequence clearly."
+        if is_graph_topic
+        else "Use concrete numeric array items (e.g., 12, 24, 37, 45) and state the exact comparison or swap sequence clearly."
+    )
 
     print(f"[LangGraph] [SCRIPT] Generating TECHNICAL script for '{topic}' (type: {topic_type})")
 
@@ -214,13 +224,11 @@ def generate_technical_script(state: PipelineState) -> dict:
             f"2. CORE EXPLANATION: The essential 'what' and 'how' — cover only the most important concepts (3-4 sentences max).\n"
             f"3. STEP-BY-STEP WALKTHROUGH: Walk through a concrete example with labeled elements.\n"
             f"4. WRAP-UP: One punchy takeaway and a brief sign-off (1-2 sentences max).\n\n"
-            f"CRITICAL — MANIM VISUAL ALIGNMENT INSTRUCTION:\n"
-            f"An animated vector visualization will run on-screen in sync with your words.\n"
+            f"CRITICAL — WALKTHROUGH ALIGNMENT INSTRUCTION:\n"
+            f"Visuals will illustrate each stage alongside your explanation.\n"
             f"In Section 3 (WALKTHROUGH), you MUST:\n"
-            f"- Use concrete labeled elements (e.g., nodes A, B, C, D, E or array items 12, 24, 37).\n"
-            f"- State the EXACT sequence of steps explicitly: 'We start at node A. Next, we visit B and C. "
-            f"Then we move to D and E in level order.'\n"
-            f"- The spoken order MUST match the exact visitation order so the animation highlights each element in sync.\n"
+            f"- {walkthrough_example}\n"
+            f"- Keep the spoken order sequential and unambiguous so visuals align cleanly.\n"
             f"- Use 5-7 labeled steps for a clear demonstration.\n\n"
             f"STYLE & TONAL GUIDELINES:\n"
             f"- {level_string}\n"
@@ -256,7 +264,7 @@ def generate_technical_script(state: PipelineState) -> dict:
 def generate_general_script(state: PipelineState) -> dict:
     """
     Generate a script for non-technical / general topics.
-    Standard educational narration without Manim alignment cues.
+    Standard educational narration.
     """
     topic = state["topic_name"]
     character = state["character_name"]
@@ -314,100 +322,6 @@ def generate_general_script(state: PipelineState) -> dict:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Node 3: Plan Manim Scenes (conditional — technical topics only)
-# ─────────────────────────────────────────────────────────────────────────────
-
-def plan_manim_scenes(state: PipelineState) -> dict:
-    """
-    Uses LLM to generate structured Manim scene specifications from the
-    technical script. Extracts labeled steps, node/edge topology, and
-    animation parameters that the manim_renderer will consume.
-
-    This is the key Manim-as-a-tool integration: the LLM reads the script
-    and plans exactly which elements to animate in which order.
-    """
-    topic = state["topic_name"]
-    topic_type = state.get("topic_type", "generic_algorithm")
-    script = state["script_text"]
-
-    print(f"[LangGraph] [MANIM] Planning Manim scenes for '{topic}' (type: {topic_type})")
-
-    messages = [
-        SystemMessage(content=(
-            "You are a Manim animation planner for educational videos. "
-            "Given a technical script, extract the step-by-step walkthrough and convert it "
-            "into structured Manim scene specifications.\n\n"
-            "Output a JSON object with key \"manim_scenes\" containing an array of scene specs.\n"
-            "Each scene spec has:\n"
-            "- \"topic_type\": one of 'bfs', 'dfs', 'graph_traversal', 'tree_traversal', "
-            "'binary_search', 'linear_search', 'merge_sort', 'bubble_sort', 'sorting', 'dynamic_programming', 'generic_algorithm'\n"
-            "- \"scene_title\": short title for the animation (max 50 chars)\n"
-            "- \"steps\": array of labeled elements in visitation ORDER as spoken in the script "
-            "(e.g., [\"A\", \"B\", \"C\", \"D\", \"E\"] for graph nodes, or [\"12\", \"24\", \"37\"] for array values)\n"
-            "- \"nodes\": array of all node labels in the visualization\n"
-            "- \"edges\": array of [source, target] pairs for graph/tree topics (empty for arrays)\n"
-            "- \"params\": optional dict with extra params (e.g., {\"values\": [12, 24, 37, 45]} for sorting)\n\n"
-            "RULES:\n"
-            "- Extract steps in the EXACT order they appear in the narration\n"
-            "- For graph topics, infer edges from the walkthrough context\n"
-            "- Usually 1 Manim scene per script, but allow up to 2 if the script has distinct visual phases\n"
-            "- Output ONLY the JSON object, no markdown\n"
-        )),
-        HumanMessage(content=(
-            f"Topic: {topic}\nTopic Type: {topic_type}\n\n"
-            f"Script:\n{script}\n\n"
-            f"Extract the Manim scene specification(s)."
-        )),
-    ]
-
-    try:
-        response = invoke_with_fallback(messages, temperature=0.1, max_tokens=2000, json_mode=True)
-        cleaned = strip_markdown_code_fences(response)
-        result = json.loads(cleaned)
-        scenes = result.get("manim_scenes", [])
-        if not scenes and isinstance(result, list):
-            scenes = result
-
-        # Validate each scene has required fields
-        validated_scenes = []
-        for scene in scenes:
-            validated_scenes.append({
-                "topic_type": scene.get("topic_type", topic_type),
-                "scene_title": scene.get("scene_title", f"{topic} Animation")[:50],
-                "steps": scene.get("steps", ["A", "B", "C", "D", "E"]),
-                "nodes": scene.get("nodes", scene.get("steps", ["A", "B", "C", "D", "E"])),
-                "edges": scene.get("edges", [["A", "B"], ["A", "C"], ["B", "D"], ["B", "E"]]),
-                "params": scene.get("params", {}),
-            })
-
-        if not validated_scenes:
-            # Fallback: create a default scene spec
-            validated_scenes = [{
-                "topic_type": topic_type,
-                "scene_title": f"{topic[:40]} Animation",
-                "steps": ["A", "B", "C", "D", "E"],
-                "nodes": ["A", "B", "C", "D", "E"],
-                "edges": [["A", "B"], ["A", "C"], ["B", "D"], ["B", "E"]],
-                "params": {},
-            }]
-
-        print(f"[LangGraph] [OK] Planned {len(validated_scenes)} Manim scene(s)")
-        return {"manim_scenes": validated_scenes}
-    except Exception as e:
-        print(f"[LangGraph] [WARN] Manim planning failed ({e}), using default scene spec")
-        return {
-            "manim_scenes": [{
-                "topic_type": topic_type,
-                "scene_title": f"{topic[:40]} Animation",
-                "steps": ["A", "B", "C", "D", "E"],
-                "nodes": ["A", "B", "C", "D", "E"],
-                "edges": [["A", "B"], ["A", "C"], ["B", "D"], ["B", "E"]],
-                "params": {},
-            }]
-        }
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Node 4: Generate Storyboard
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -420,7 +334,6 @@ RULES:
 - Each scene's narration must be self-contained, speakable prose (no markdown).
 - visual_query must be 2 to 4 literal, factual search keywords directly naming the real-world object, hardware component, or concept (e.g. "RTX 4090 graphics card", "GPU cooling heatsink", "computer motherboard"). NEVER use metaphors, analogies (e.g. painting, supercar engines), or prompt words like "illustration of", "photorealistic". Stock photo libraries fail on metaphors.
 - estimated_seconds should reflect spoken word count (~2.5 words/second).
-{manim_instruction}
 
 OUTPUT FORMAT (strict JSON object):
 {{
@@ -433,8 +346,7 @@ OUTPUT FORMAT (strict JSON object):
       "visual_query": "...",
       "on_screen_text": "...",
       "estimated_seconds": 20,
-      "visual_type": "slide",
-      "manim_spec": null
+      "visual_type": "slide"
     }}
   ]
 }}
@@ -443,61 +355,51 @@ SCRIPT:
 {script}
 """
 
-_MANIM_STORYBOARD_INSTRUCTION = """
-- This is a TECHNICAL topic with Manim animation support.
-- For the scene(s) that demonstrate the algorithm/concept walkthrough, set:
-  "visual_type": "manim"
-  "manim_spec": (the Manim scene spec provided below)
-- For non-walkthrough scenes (intro, conclusion), use:
-  "visual_type": "slide"
-  "manim_spec": null
-
-MANIM SCENE SPECS TO EMBED:
-{manim_specs_json}
-"""
-
 
 def generate_storyboard(state: PipelineState) -> dict:
     """
-    Generate a validated Storyboard from script text, with Manim scene
-    specs injected for technical topics.
+    Generate a validated Storyboard from script text.
 
     Falls back through: LLM → repair → deterministic chunker.
     """
     topic = state["topic_name"]
     script = state["script_text"]
     is_technical = state.get("is_technical", False)
-    manim_scenes = state.get("manim_scenes", [])
+    from functions.visual.visual_routing import semantic_animation_enabled
+    animation_enabled = semantic_animation_enabled()
 
     print(f"[LangGraph] [STORYBOARD] Generating storyboard for '{topic}' (technical={is_technical})")
-
-    # Build Manim instruction if applicable
-    manim_instruction = ""
-    if is_technical and manim_scenes:
-        manim_instruction = _MANIM_STORYBOARD_INSTRUCTION.format(
-            manim_specs_json=json.dumps(manim_scenes, indent=2)
-        )
 
     prompt = _STORYBOARD_PROMPT.format(
         topic_name=topic,
         script=script,
-        manim_instruction=manim_instruction,
     )
+    if animation_enabled:
+        prompt += "\n" + STORYBOARD_ANIMATION_GUIDANCE
 
     messages = [
         SystemMessage(content="You are an expert storyboard planner that outputs valid JSON matching the exact schema."),
         HumanMessage(content=prompt),
     ]
 
+    # Animation stays inside the existing storyboard request and is opt-in.
+    output_format = {"response_format": storyboard_response_format(True)} if animation_enabled else {"json_mode": True}
+    generation_options = storyboard_generation_options(animation_enabled)
+
     # Attempt 1: LLM generation
     try:
-        raw_json = invoke_with_fallback(messages, temperature=0.2, max_tokens=3500, json_mode=True)
+        raw_json = invoke_with_fallback(
+            messages, temperature=0.2, **generation_options,
+            **output_format,
+        )
         if raw_json:
             try:
                 storyboard = _parse_and_validate(raw_json)
                 print(f"[LangGraph] [OK] Storyboard generated: {len(storyboard.scenes)} scenes")
                 return {"storyboard_json": storyboard.model_dump_json(indent=2)}
             except Exception as first_error:
+                if animation_enabled:
+                    raise
                 print(f"[LangGraph] [WARN] Storyboard validation failed: {first_error}, attempting repair...")
 
                 # Repair attempt
@@ -512,7 +414,7 @@ def generate_storyboard(state: PipelineState) -> dict:
                     )),
                 ]
                 try:
-                    repair_json = invoke_with_fallback(repair_messages, temperature=0.1, max_tokens=3500, json_mode=True)
+                    repair_json = invoke_with_fallback(repair_messages, temperature=0.1, **generation_options, **output_format)
                     storyboard = _parse_and_validate(repair_json)
                     print(f"[LangGraph] [OK] Storyboard repaired: {len(storyboard.scenes)} scenes")
                     return {"storyboard_json": storyboard.model_dump_json(indent=2)}
@@ -524,14 +426,6 @@ def generate_storyboard(state: PipelineState) -> dict:
     # Fallback: deterministic chunker
     print("[LangGraph] [FALLBACK] Falling back to deterministic storyboard generation")
     storyboard = generate_fallback_storyboard(topic, script)
-
-    # Inject Manim specs into fallback storyboard if we have them
-    if is_technical and manim_scenes and storyboard.scenes:
-        # Find the walkthrough scene (typically scene 1 or 2)
-        target_idx = min(1, len(storyboard.scenes) - 1)
-        scene = storyboard.scenes[target_idx]
-        scene.visual_type = "manim"
-        scene.manim_spec = manim_scenes[0] if manim_scenes else None
 
     return {"storyboard_json": storyboard.model_dump_json(indent=2)}
 
@@ -563,7 +457,6 @@ def build_script_graph() -> StateGraph:
     graph.add_node("classify_topic", classify_topic)
     graph.add_node("generate_technical_script", generate_technical_script)
     graph.add_node("generate_general_script", generate_general_script)
-    graph.add_node("plan_manim_scenes", plan_manim_scenes)
     graph.add_node("generate_storyboard", generate_storyboard)
     graph.add_node("plan_visuals", plan_visuals)
 
@@ -580,11 +473,8 @@ def build_script_graph() -> StateGraph:
         },
     )
 
-    # Technical path: script → Manim planning → storyboard
-    graph.add_edge("generate_technical_script", "plan_manim_scenes")
-    graph.add_edge("plan_manim_scenes", "generate_storyboard")
-
-    # General path: script → storyboard (skip Manim)
+    # Both technical and general script nodes feed into storyboard generation
+    graph.add_edge("generate_technical_script", "generate_storyboard")
     graph.add_edge("generate_general_script", "generate_storyboard")
 
     # Storyboard → visual plan → END. Rendering waits for audio/run-dir creation downstream.
@@ -624,12 +514,12 @@ def _validated_visual_specs(storyboard: Storyboard) -> List[Dict[str, Any]]:
             "scene_id": scene.scene_id,
             "topic": scene.key_concept,
             "visual_goal": scene.learning_objective or scene.visual_query or scene.key_concept,
-            "visual_type": scene.visual_type if scene.visual_type in {"manim", "web_image", "pillow", "hybrid_image", "hybrid_gif"} else "pillow",
+            "visual_type": scene.visual_type if scene.visual_type in {"web_image", "pillow", "hybrid_image", "hybrid_gif", "semantic_animation"} else "pillow",
             "duration_seconds": scene.estimated_seconds,
             "width": 1280,
             "height": 720,
             "fps": 25,
-            "input_data": scene.manim_spec or {"query": scene.visual_query},
+            "input_data": {"query": scene.visual_query},
             "must_show": scene.must_show or [scene.key_concept],
             "must_not_show": scene.must_not_show,
         })
@@ -689,7 +579,6 @@ def run_script_pipeline(
         "is_technical": False,
         "topic_type": "general",
         "script_text": "",
-        "manim_scenes": [],
         "storyboard_json": "",
         "visual_plan": [],
         "visual_specs": [],
@@ -709,7 +598,6 @@ def run_script_pipeline(
     print(f"  Script: {len(script_text.split())} words")
     print(f"  Storyboard: {len(storyboard.scenes)} scenes")
     print(f"  Technical: {final_state['is_technical']} ({final_state['topic_type']})")
-    print(f"  Manim Scenes: {len(final_state.get('manim_scenes', []))}")
     print(f"{'='*60}\n")
 
     if return_state:

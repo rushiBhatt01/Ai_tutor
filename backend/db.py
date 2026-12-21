@@ -27,13 +27,10 @@ def get_bucket():
 
 
 async def set_cached_video(topic: str, file_id):
-    try:
-        db = get_db()
-        await db.video_cache.update_one(
-            {"topic": topic},
-            {"$set": {"topic": topic, "file_id": file_id}},
-            upsert=True,
-        )
-    except Exception as e:
-        print("MongoDB cache write unavailable")
+    db = get_db()
+    await db.video_cache.update_one(
+        {"topic": topic},
+        {"$set": {"topic": topic, "file_id": file_id}},
+        upsert=True,
+    )
 

@@ -15,7 +15,7 @@ from functions.visual.visual_acceptance import AcceptanceResult, Verdict
 
 
 MANIFEST_PATH = Path("artifacts/visual_manifest.json")
-Strategy = Literal["manim", "web_image", "pillow", "hybrid_image", "hybrid_gif"]
+Strategy = Literal["web_image", "pillow", "hybrid_image", "hybrid_gif", "semantic_animation"]
 
 
 class ContractModel(BaseModel):
@@ -173,13 +173,16 @@ def visual_scene_fingerprint(scene) -> str:
     """Hash the storyboard fields that determine a scene's visual content."""
     fields = (
         "scene_id", "key_concept", "learning_objective", "narration",
-        "visual_query", "on_screen_text", "visual_type", "manim_spec",
+        "visual_query", "on_screen_text", "visual_type",
         "must_show", "must_not_show",
     )
     if isinstance(scene, dict):
         content = {name: scene.get(name) for name in fields}
     else:
         content = {name: getattr(scene, name, None) for name in fields}
+    animation_spec = scene.get("animation_spec") if isinstance(scene, dict) else getattr(scene, "animation_spec", None)
+    if animation_spec is not None:
+        content["animation_spec"] = animation_spec
     canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -199,6 +202,8 @@ def visual_cache_key(*, scene, audio_path, image_path=None, image_identity=None,
         scene_payload = vars(scene)
     else:
         scene_payload = scene
+    if isinstance(scene_payload, dict) and scene_payload.get("animation_spec") is None:
+        scene_payload = {key: value for key, value in scene_payload.items() if key != "animation_spec"}
     payload = {
         "scene": scene_payload,
         "strategy": strategy,
@@ -213,13 +218,13 @@ def visual_cache_key(*, scene, audio_path, image_path=None, image_identity=None,
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def probe_visual_video(path) -> MediaInfo:
+def probe_visual_video(path, *, timeout=10) -> MediaInfo:
     """Check the encoded media contract; this does not check visual semantics."""
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
          "stream=codec_name,pix_fmt,width,height,avg_frame_rate,duration:format=duration",
          "-of", "json", str(path)],
-        capture_output=True, text=True, check=True, timeout=10,
+        capture_output=True, text=True, check=True, timeout=timeout,
     )
     data = json.loads(result.stdout)
     stream = data["streams"][0]

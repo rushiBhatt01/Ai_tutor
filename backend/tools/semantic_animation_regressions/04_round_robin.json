@@ -1,0 +1,201 @@
+{
+  "title": "Round Robin Scheduling",
+  "layout": "horizontal",
+  "elements": [
+    {
+      "id": "queue",
+      "kind": "box",
+      "label": "Ready Queue",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "cpu",
+      "kind": "box",
+      "label": "CPU",
+      "row": 0,
+      "column": 2,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "p1",
+      "kind": "token",
+      "label": "P1",
+      "row": 0,
+      "column": 0,
+      "color": "blue",
+      "visible": true
+    },
+    {
+      "id": "p2",
+      "kind": "token",
+      "label": "P2",
+      "row": 0,
+      "column": 0,
+      "color": "green",
+      "visible": true
+    },
+    {
+      "id": "p3",
+      "kind": "token",
+      "label": "P3",
+      "row": 0,
+      "column": 0,
+      "color": "amber",
+      "visible": true
+    },
+    {
+      "id": "edge_qp1",
+      "kind": "edge",
+      "src": "queue",
+      "dst": "p1",
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "edge_qp2",
+      "kind": "edge",
+      "src": "queue",
+      "dst": "p2",
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "edge_qp3",
+      "kind": "edge",
+      "src": "queue",
+      "dst": "p3",
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "edge_cp1",
+      "kind": "edge",
+      "src": "cpu",
+      "dst": "p1",
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "edge_cp2",
+      "kind": "edge",
+      "src": "cpu",
+      "dst": "p2",
+      "color": "slate",
+      "visible": false
+    }
+  ],
+  "steps": [
+    {
+      "t_start": 0,
+      "t_end": 1.6,
+      "mode": "simultaneous",
+      "caption": "All processes wait in the ready queue.",
+      "actions": [
+        {
+          "type": "appear",
+          "target": "edge_qp1"
+        },
+        {
+          "type": "appear",
+          "target": "edge_qp2"
+        },
+        {
+          "type": "appear",
+          "target": "edge_qp3"
+        }
+      ]
+    },
+    {
+      "t_start": 1.6,
+      "t_end": 3.0,
+      "mode": "sequential",
+      "caption": "CPU executes P1 for a time quantum.",
+      "actions": [
+        {
+          "type": "highlight",
+          "target": "p1",
+          "color": "red"
+        },
+        {
+          "type": "move",
+          "target": "p1",
+          "to": "cpu"
+        },
+        {
+          "type": "appear",
+          "target": "edge_cp1"
+        },
+        {
+          "type": "disappear",
+          "target": "edge_qp1"
+        }
+      ]
+    },
+    {
+      "t_start": 3.0,
+      "t_end": 4.4,
+      "mode": "sequential",
+      "caption": "P1 rotates to back of queue; CPU switches to P2.",
+      "actions": [
+        {
+          "type": "move",
+          "target": "p1",
+          "to": "queue"
+        },
+        {
+          "type": "appear",
+          "target": "edge_qp1"
+        },
+        {
+          "type": "disappear",
+          "target": "edge_cp1"
+        },
+        {
+          "type": "highlight",
+          "target": "p2",
+          "color": "red"
+        },
+        {
+          "type": "move",
+          "target": "p2",
+          "to": "cpu"
+        },
+        {
+          "type": "appear",
+          "target": "edge_cp2"
+        },
+        {
+          "type": "disappear",
+          "target": "edge_qp2"
+        }
+      ]
+    },
+    {
+      "t_start": 4.4,
+      "t_end": 5.0,
+      "mode": "simultaneous",
+      "caption": "Queue shows new order after rotation.",
+      "actions": [
+        {
+          "type": "highlight",
+          "target": "p1",
+          "color": "amber"
+        },
+        {
+          "type": "highlight",
+          "target": "p2",
+          "color": "blue"
+        },
+        {
+          "type": "highlight",
+          "target": "p3",
+          "color": "green"
+        }
+      ]
+    }
+  ]
+}

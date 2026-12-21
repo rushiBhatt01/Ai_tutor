@@ -4,7 +4,7 @@ import sys
 import time
 
 
-def create_speech(text: str, path: str, voice: str, max_retries: int = 2) -> str:
+def create_speech(text: str, path: str, voice: str, max_retries: int = 2, subtitle_path: str = None) -> str:
     """
     Synthesize speech using edge-tts with robust error handling and safeguards.
 
@@ -13,6 +13,7 @@ def create_speech(text: str, path: str, voice: str, max_retries: int = 2) -> str
         path: Output file path (.wav or .mp3).
         voice: Voice identifier (e.g. 'en-IE-ConnorNeural').
         max_retries: Maximum retry attempts for transient network errors.
+        subtitle_path: Optional Edge TTS subtitle output from the same request.
 
     Returns:
         The validated output path.
@@ -30,6 +31,8 @@ def create_speech(text: str, path: str, voice: str, max_retries: int = 2) -> str
     parent_dir = os.path.dirname(os.path.abspath(path))
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
+    if subtitle_path:
+        os.makedirs(os.path.dirname(os.path.abspath(subtitle_path)), exist_ok=True)
 
     # Use sys.executable -m edge_tts to guarantee using the active Python interpreter
     command = [
@@ -43,9 +46,16 @@ def create_speech(text: str, path: str, voice: str, max_retries: int = 2) -> str
         "--write-media",
         path,
     ]
+    if subtitle_path:
+        command.extend(["--write-subtitles", subtitle_path])
 
     last_error = None
     for attempt in range(1, max_retries + 1):
+        if subtitle_path:
+            try:
+                os.remove(subtitle_path)
+            except FileNotFoundError:
+                pass
         # Remove any pre-existing zero-byte or corrupt file at path
         if os.path.exists(path) and os.path.getsize(path) == 0:
             try:

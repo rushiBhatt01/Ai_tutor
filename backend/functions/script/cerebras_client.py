@@ -85,6 +85,8 @@ def generate_cerebras_completion(
     temperature: float = 0.2,
     max_tokens: int = 1500,
     json_mode: bool = False,
+    response_format: Optional[Dict[str, Any]] = None,
+    reasoning_effort: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> str:
     """
@@ -112,8 +114,12 @@ def generate_cerebras_completion(
         "max_tokens": effective_max_tokens,
     }
 
-    if json_mode:
+    if response_format:
+        kwargs["response_format"] = response_format
+    elif json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    if reasoning_effort and "gpt-oss" in chosen_model.lower():
+        kwargs["reasoning_effort"] = reasoning_effort
 
     response = client.chat.completions.create(**kwargs)
     choice = response.choices[0]

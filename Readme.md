@@ -1,302 +1,227 @@
-<div align="center">
-  
-# 🎥 AI-Powered Video Tutorial Generator 🤖📝🎨
+# AI Tutor
 
-**Turn any topic into an engaging video tutorial featuring an AI instructor, synchronized lip movements with Wav2Lip, animated Manim scenes, and CLIP-ranked visuals.**
+AI Tutor turns a lesson topic into a narrated, scene-based tutorial video. It combines script and storyboard planning, readable educational slides, restricted image retrieval, speech synthesis, presenter composition, and resumable video assembly.
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python&logoColor=white)]()
-[![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)]()
-[![Next.js](https://img.shields.io/badge/Next.js-14-black?style=for-the-badge&logo=next.js&logoColor=white)]()
-[![PyTorch](https://img.shields.io/badge/PyTorch-CUDA%20Enabled-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)]()
-[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)]()
+The project addresses a practical authoring problem: producing a coherent video requires several separate steps such as lesson planning, visual selection, narration, timing, and media composition. AI Tutor connects those steps through one backend pipeline while preserving a static, CPU-compatible production mode.
 
-[Features](#-features) • [Architecture](#-architecture) • [Prerequisites](#-prerequisites) • [Setup & Installation](#-setup--installation) • [Configuration](#-configuration--environment-variables) • [Running the App](#-running-the-application) • [Customization](#-customizing-avatars--voices)
+## Highlights
 
-</div>
+- **Structured lesson planning:** LangGraph coordinates script, storyboard, visual specifications, and scene ordering through the configured LLM provider.
+- **Educational slides:** Pillow renders adaptive layouts, comparison tables, equations, code panels, process diagrams, cycles, and concept maps at 1280x720.
+- **Restricted image retrieval:** eligible physical subjects can use the configured Pixabay, Wikimedia Commons, or Unsplash adapters. The visual router sends unsuitable scientific processes, mathematical plots, code, analogies, and abstract concepts to local slides.
+- **Candidate ranking and safety:** CLIP ranks downloaded candidates when available; provider pacing, request deadlines, host checks, cache reuse, and deterministic slide fallback bound retrieval behavior.
+- **Scene narration:** Edge TTS creates audio for each scene. The configured voice is selected through the existing character/voice mapping.
+- **Presenter modes:** the release profile uses a static presenter and works without a GPU. Wav2Lip remains available as an optional presenter path when its weights and runtime are configured.
+- **Video assembly and recovery:** FFmpeg builds scene clips and the final H.264/AAC video. Checkpoints record stage state for recovery; cache filenames are safe across operating systems.
+- **Opt-in semantic animation:** a validated semantic timeline renderer exists, but production routing remains disabled by default.
 
----
+## Architecture
 
-## 🌟 Overview
-
-The **AI-Powered Video Tutorial Generator** is an end-to-end multimedia pipeline that turns any subject prompt (e.g., *"How OAuth 2.0 Works"*, *"Binary Search Explained"*, *"Neural Networks"*) into a full educational video tutorial.
-
-The system plans pedagogical chapters, scripts narration tuned to audience age and expertise, synthesizes expressive speech, generates dynamic animations or searches for relevant imagery, lip-syncs a presenter avatar using high-performance **Wav2Lip**, and stitches everything into a 16:9 tutorial video with a picture-in-picture presenter.
-
----
-
-## 🚀 Features
-
-- **🧠 Intelligent Script Generation & Storyboarding**
-  - Powered by LLMs (**Cerebras `gpt-oss-120b`**, **Google Gemini**, or **Cohere**) orchestrated with **LangChain** and **LangGraph**.
-  - Formats scripts with pedagogical pacing, scene-by-scene timing, and clean pronunciation markers for Text-to-Speech.
-- **🗣️ High-Performance Wav2Lip Lip-Sync**
-  - Synthesizes realistic presenter mouth movements onto character portraits.
-  - **Batch In-Memory Execution:** Preloads PyTorch and face detection models once to eliminate cold-start overhead, providing multi-fold speedups on NVIDIA GPUs.
-- **🎨 Hybrid Visual Engine**
-  - **Manim Animations:** Renders programmatic mathematical, algorithmic, and diagrammatic scenes directly via Python code execution.
-  - **Multi-Provider Image Retrieval:** Fetches relevant slides and images from Pixabay, Unsplash, Wikimedia Commons, and Giphy.
-  - **CLIP Semantic Reranking:** Leverages OpenAI CLIP (`clip-vit-base-patch32`) to semantically match and rank visual assets against narration queries.
-- **🎙️ Natural Voice Synthesis**
-  - Microsoft Edge-TTS integration produces clear, expressive audio across dozens of accents and languages without robotic monotone.
-- **🎬 Automated Composition & Stitching**
-  - Composites slide visuals, Manim animations, and the animated Wav2Lip presenter into a unified 16:9 presentation layout with smooth audio-video synchronization.
-- **🔄 Fault-Tolerant Pipeline State**
-  - Resumable stage checkpoints (`checkpoint_manager.py`) and DAG evaluation ensure failed or interrupted renders can resume without recomputing completed stages.
-
----
-
-## 🏗️ Architecture
-
-```
-User Prompt (Topic, Level, Age, Tone)
-        │
-        ▼
-[1. Script & Storyboard Planning] ──── (Cerebras / Gemini / Cohere via LangGraph)
-        │
-        ├──────────────────────────────────────────┐
-        ▼                                          ▼
-[2. Voice Synthesis]                       [3. Visual Pipeline]
-   (Edge-TTS -> Audio Chunks)                 (Parallel Dispatch)
-        │                                          │
-        ▼                                    ┌─────┴──────────────┐
-[4. Wav2Lip Lip-Sync]                        ▼                    ▼
-   (In-Memory GPU Batch Engine)      [Manim Renderer]    [Image Search + CLIP]
-   (Avatar Face + Narration)         (Math/Code scenes)  (Pixabay/Unsplash/Giphy)
-        │                                    │                    │
-        └───────────────────┬────────────────┴────────────────────┘
-                            ▼
-              [5. Video Composition & Stitching]
-                 (OpenCV + FFmpeg Concat & PIP)
-                            │
-                            ▼
-                    Final Tutorial MP4
+```mermaid
+flowchart LR
+    User[Topic and lesson settings] --> Plan[LangGraph script and storyboard]
+    Plan --> Scene[Scene specifications and visual routing]
+    Scene --> Audio[Edge TTS scene audio]
+    Scene --> Local[Pillow slides and native diagrams]
+    Scene --> Search[Eligible image retrieval]
+    Search --> Rank[Candidate checks, CLIP ranking, and cache]
+    Audio --> Video[Scene video assembly]
+    Local --> Video
+    Rank --> Video
+    Video --> Presenter[Static presenter or optional Wav2Lip]
+    Presenter --> FFmpeg[FFmpeg composition and concat]
+    FFmpeg --> Cache[Run artifact and topic cache]
+    Cache --> Output[Final tutorial MP4]
 ```
 
----
+Planning and scene preparation use existing pipeline workers. External image retrieval is conditional on both the feature setting and the restricted route chosen for the scene. Semantic animation is not enabled in the release profile.
 
-## 📋 Prerequisites
+## Topic-to-video workflow
 
-Before installing, ensure your system has the following tools installed and available in your environment path:
+1. The API validates lesson settings and checks the topic cache when appropriate.
+2. The LangGraph workflow creates the script, storyboard, slide specifications, and visual strategy.
+3. Audio synthesis and visual preparation run through the existing scene pipeline. Visuals use Pillow, eligible image retrieval, or a deterministic Pillow fallback.
+4. The presenter path produces scene video using the selected mode. The release setting is static.
+5. FFmpeg composes and concatenates the ordered scene clips and audio.
+6. The pipeline publishes or returns the final artifact and updates checkpoint state.
 
-1. **Python 3.10+** (Python 3.10 or 3.11 recommended).
-2. **Node.js 18+** & **npm** (for the Next.js frontend).
-3. **FFmpeg**: Must be installed and accessible via system `PATH`.
-   - *Windows (via winget):* `winget install Gyan.FFmpeg`
-   - *Ubuntu/Debian:* `sudo apt install ffmpeg`
-   - *macOS (via Homebrew):* `brew install ffmpeg`
-   - Verify by running `ffmpeg -version` in your terminal.
-4. **NVIDIA GPU + CUDA** *(Highly Recommended)*:
-   - For fast Wav2Lip inference and CLIP processing. A GPU with 4GB+ VRAM (e.g. GTX 1650 or higher) is recommended.
-   - CPU inference is supported as a fallback.
+More detailed module responsibilities and fallback behavior are in [ARCHITECTURE.md](ARCHITECTURE.md). Historical acceptance evidence is kept in the phase reports listed from [PROJECT_STATE.md](PROJECT_STATE.md).
 
----
+## Technology stack
 
-## 🛠️ Setup & Installation
+| Area | Technologies |
+| --- | --- |
+| Backend API | Python, FastAPI, Pydantic |
+| Lesson workflow | LangGraph, LangChain, configured Cerebras/Gemini/Cohere integrations |
+| Slide and diagram rendering | Pillow |
+| Image ranking | PyTorch and Transformers CLIP, with deterministic fallback |
+| Narration | Microsoft Edge TTS |
+| Video | FFmpeg, OpenCV; optional Wav2Lip/PyTorch presenter mode |
+| Frontend | Next.js 14, React 18 |
+| Optional queued deployment | FastAPI job API, MongoDB-backed job state, local or approved OCI artifact storage |
 
-### Step 1: Clone the Repository & Submodules
+## Repository map
 
-Clone this repository and initialize its submodules (required for Wav2Lip):
+```text
+backend/
+  main.py, jobs_api.py                 FastAPI and queued-job endpoints
+  functions/
+    script/                            Script, storyboard, schema, provider workflow
+    image/                             Slide specs, image adapters, CLIP ranking
+    visual/                            Visual routing, artifacts, Pillow integration
+    audio/                             Edge TTS generation
+    video/                             Scene rendering and FFmpeg composition
+    pipeline/                          Run orchestration, cache and checkpoints
+  tools/                               Focused tests and deterministic fixtures
+  requirements.txt
+frontend/topic2explanation/            Next.js application
+Readme.md                               Setup and project overview
+ARCHITECTURE.md                        Technical pipeline and recovery details
+PROJECT_STATE.md                       Phase status and acceptance summary
+```
 
-```bash
+Model weights, run outputs, local caches, and environment files are local artifacts and are not required in a source release.
+
+## Local setup
+
+### Prerequisites
+
+- Python 3.10 or newer.
+- Node.js 18 or newer and npm.
+- FFmpeg available on `PATH`.
+- API credentials for an LLM provider. Image provider credentials are optional.
+- Wav2Lip model weights and a compatible runtime only when selecting the Wav2Lip presenter mode.
+
+### Install
+
+From the repository root:
+
+```powershell
 git clone https://github.com/rushiBhatt01/Ai_tutor.git
 cd Ai_tutor
 git submodule update --init --recursive
+
+cd backend
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
----
+Create a local, untracked `backend/.env` file with the settings required by your chosen providers and runtime. Do not commit credentials. The project does not require image-provider keys for offline slide rendering.
 
-### Step 2: Download Model Weights (Wav2Lip & Face Detection)
+In a second terminal:
 
-Wav2Lip requires pre-trained model weights. Place the checkpoints in the following locations:
-
-1. **Wav2Lip Generator Checkpoint**:
-   - Download `wav2lip_gan.pth` (or `wav2lip.pth`) from the official [Wav2Lip repository](https://github.com/Rudrabha/Wav2Lip#getting-the-weights).
-   - Place the file inside:
-     ```
-     backend/Wav2Lip/checkpoints/wav2lip_gan.pth
-     ```
-2. **Face Detection Checkpoint (S3FD)**:
-   - Ensure `s3fd.pth` is available at:
-     ```
-     backend/Wav2Lip/face_detection/detection/sfd/s3fd.pth
-     ```
-
----
-
-### Step 3: Backend Setup
-
-1. Open a terminal and navigate to the `backend/` directory:
-   ```bash
-   cd backend
-   ```
-
-2. Create and activate a Python virtual environment:
-   - **Windows:**
-     ```powershell
-     python -m venv .venv
-     .venv\Scripts\activate
-     ```
-   - **Linux / macOS:**
-     ```bash
-     python -m venv .venv
-     source .venv/bin/activate
-     ```
-
-3. Install the dependencies:
-   ```bash
-   pip install --upgrade pip
-   pip install -r requirements.txt
-   ```
-
-   > **GPU Note for PyTorch:** If you have an NVIDIA GPU, ensure PyTorch is installed with CUDA support. You can verify this inside Python:
-   > ```python
-   > import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))
-   > ```
-
-4. Create your `.env` file inside `backend/`:
-   ```bash
-   cp .env.example .env   # Or create a new .env file
-   ```
-   Configure your API keys (see [Configuration section](#-configuration--environment-variables) below).
-
----
-
-### Step 4: Frontend Setup
-
-1. Open another terminal and navigate to the frontend directory:
-   ```bash
-   cd frontend/topic2explanation
-   ```
-
-2. Install Node dependencies:
-   ```bash
-   npm install
-   ```
-
----
-
-## ⚙️ Configuration & Environment Variables
-
-Create a `.env` file in the `backend/` directory. Populate it with the keys for the services you want to enable:
-
-```env
-# Runtime environment
-ENVIRONMENT=local
-
-# Primary LLM Options (At least one is required)
-CEREBRAS_API_KEY="your-cerebras-key"
-CEREBRAS_MODEL="gpt-oss-120b"
-GEMINI_API_KEY="your-gemini-key"
-COHERE_API_KEY="your-cohere-key"
-
-# Visual Media Search Providers
-PIXABAY_API_KEY="your-pixabay-key"
-UNSPLASH_ACCESS_KEY="your-unsplash-key"
-giphy="your-giphy-key"
-
-# Pipeline Feature Flags
-IMAGE_PROVIDERS="pixabay,wikimedia_commons,unsplash"
-IMAGE_SEARCH_ENABLED=true
-MANIM_ENABLED=true
-
-# Optional MongoDB Database (Leave empty for local filesystem runs)
-MONGO_URI=""
+```powershell
+cd frontend/topic2explanation
+npm install
 ```
 
----
+### Environment reference
 
-## 🚀 Running the Application
+Use deployment secret storage for production credentials. The following names are configuration keys, not values:
 
-### 1. Start the Backend API
+| Variable | Purpose |
+| --- | --- |
+| `CEREBRAS_API_KEY`, `CEREBRAS_MODEL` | Primary configured LLM integration and model |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `COHERE_API_KEY` | Optional provider integrations/fallbacks |
+| `PIXABAY_API_KEY`, `UNSPLASH_ACCESS_KEY` | Optional image-provider credentials |
+| `IMAGE_PROVIDERS` | Enabled provider adapters; default is Pixabay, Wikimedia Commons, and Unsplash |
+| `IMAGE_SEARCH_ENABLED=true` | Enables external retrieval behind restricted visual routing |
+| `SEMANTIC_ANIMATION_ENABLED=false` | Keeps semantic animation off in the release profile |
+| `CPU_ONLY=true`, `CUDA_VISIBLE_DEVICES=-1` | CPU-compatible execution |
+| `AVATAR_MODE=static` | Presenter mode used for the validated local release profile |
+| `JOB_QUEUE_ENABLED=true` | Enables the queued job API in production |
+| `PIPELINE_JOB_MODE=true` | Worker-side artifact-return behavior used by the Oracle worker |
+| `API_USERNAME`, `API_PASSWORD` | API Basic Auth credentials; production requires non-default values |
+| `MONGO_URI` | Production job-state/database connection |
+| `ARTIFACT_BACKEND`, `ARTIFACT_DIR`, `STATE_DIR` | Local or explicitly approved OCI artifact storage and local state paths |
+| `CORS_ORIGINS` | Allowed browser origins |
 
-From the `backend/` directory (with your `.venv` activated):
+For OCI storage, follow the deployment eligibility controls in `backend/deployment_settings.py`; setting an artifact backend alone is not sufficient.
 
-```bash
+### Run locally
+
+Terminal 1, from `backend/` with the virtual environment active:
+
+```powershell
 uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
-- API Documentation (Swagger): [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- Health Check: [http://127.0.0.1:8000/healthz](http://127.0.0.1:8000/healthz)
 
-### 2. Start the Frontend UI
+Terminal 2, from `frontend/topic2explanation/`:
 
-From the `frontend/topic2explanation/` directory:
-
-```bash
+```powershell
 npm run dev
 ```
-Open your browser and navigate to **[http://localhost:3000](http://localhost:3000)**.
 
----
+Open `http://localhost:3000`. The FastAPI OpenAPI UI is at `http://127.0.0.1:8000/docs`.
 
-## 🎨 Customizing Avatars & Voices
+## API endpoints
 
-### Changing or Adding Characters
-1. Place a high-quality portrait image (`.png` or `.jpg`) in `backend/characters/` (e.g. `backend/characters/MyPresenter.png`).
-2. Recommended portrait resolution: `640x720` or clear square portrait with the face centrally positioned.
+| Method and path | Purpose |
+| --- | --- |
+| `GET /healthz` | Process health |
+| `GET /readyz` | Readiness, including queued-worker readiness when enabled |
+| `POST /videoCreate` | Create/stream a tutorial; uses Basic Auth |
+| `GET /checkVideoCache/{topic_name}` | Check topic cache |
+| `GET /prevVideos`, `GET /api/videos/list` | List cached videos |
+| `GET /api/pipeline/runs/{run_id}/status` | Read checkpoint and recovery state |
+| `POST /api/pipeline/runs/{run_id}/resume` | Resume an interrupted pipeline run |
+| `GET /api/pipeline/runs/{run_id}/events` | Stream run events as server-sent events |
+| `POST /api/jobs` | Queue a lesson request when job mode is enabled |
+| `GET /api/jobs/{job_id}` | Read queued-job status |
+| `POST /api/jobs/{job_id}/retry` | Retry a failed queued job within its attempt limit |
+| `GET /api/jobs/{job_id}/video` | Download a completed queued-job artifact |
 
-### Changing Edge-TTS Voices
-1. List all available multi-lingual voices using the Edge-TTS CLI:
-   ```bash
-   edge-tts --list-voices
-   ```
-2. Map your character to a voice in [backend/functions/create_audio_image_function.py](file:///c:/Users/Rushi/OneDrive/Desktop/FILES/DEVPROJECT/API-BASED-Video-Tutorial-Generator/backend/functions/create_audio_image_function.py):
-   ```python
-   character_dict = {
-       "Benjamin": "en-IE-ConnorNeural",
-       "Sophia": "en-US-JennyNeural",
-       "MyPresenter": "en-GB-SoniaNeural"
-   }
-   ```
+The request schema and interactive endpoint details are available from `/docs`. Configure Basic Auth and production settings before exposing the API.
 
----
+## Verified results
 
-## 📁 Project Structure
+| Evidence | Result | Scope |
+| --- | --- | --- |
+| Live Power BI / Power Query generation | 72.19 seconds; 78.72-second 1280x720 H.264/AAC video; quality acceptance 8.55/10 | One live local run, six scenes, static presenter; five Cerebras HTTP inference requests and six TTS calls. Image search was enabled but all scenes routed to Pillow, so no external retrieval was exercised. |
+| Local CPU replay | 10 successful offline replays, 6.87 to 56.43 seconds; 561.6 MiB peak working set | Windows, static presenter, saved or synthetic inputs; not a live-provider timing comparison. |
+| Cache publication V2 | 38/38 focused cache tests; 232 passed plus the same three historical suite issues | Independent acceptance found zero new regressions; existing Power BI artifact hash and cache-hit bypass verified. |
+| Adaptive renderer | Independent Phase 5.34D acceptance: 13/13 focused, 17/17 deterministic and 7/7 unseen fixtures; 67.78 ms matched aggregate mean | Renderer and fixture scope, not end-to-end tutorial performance. |
 
-```
-├── backend/
-│   ├── Wav2Lip/                  # Wav2Lip submodule & checkpoints
-│   │   ├── checkpoints/          # Put wav2lip_gan.pth here
-│   │   └── inference.py          # Optimized batch in-memory lip-sync
-│   ├── characters/               # Presenter portrait images (Benjamin, Sophia, face.png)
-│   ├── functions/                # Pipeline orchestrator modules
-│   │   ├── video_main_function.py         # Main generation pipeline
-│   │   ├── create_script_function.py      # LLM script planning
-│   │   ├── create_storyboard_function.py  # Storyboard segment generation
-│   │   ├── create_speech_function.py      # Edge-TTS voice synthesis
-│   │   ├── create_video_from_audio_function.py # Wav2Lip batch invoker
-│   │   ├── manim_renderer.py              # Dynamic Manim animation renderer
-│   │   ├── semantic_visual_matcher.py     # CLIP text-image semantic reranker
-│   │   ├── image_providers.py             # Pixabay/Unsplash/Wikimedia search
-│   │   ├── combine_videos_function.py     # Video stitching & PIP layout
-│   │   └── checkpoint_manager.py          # Resumable stage state management
-│   ├── main.py                   # FastAPI application entry point
-│   └── requirements.txt          # Python dependencies
-│
-├── frontend/
-│   └── topic2explanation/       # Next.js 14 Web Application
-│       ├── app/                  # React UI components & routes
-│       └── public/prev_videos/   # Rendered video outputs and cache
-│
-├── checkpoints/                  # Global pipeline checkpoints
-├── cache/                        # Cached search queries and media assets
-└── Readme.md                     # Documentation
+The reports do not establish historical end-to-end performance parity: a comparable pre-adaptive source baseline was unavailable.
+
+## Testing
+
+Run the focused cache and cross-platform filename tests from the repository root:
+
+```powershell
+$env:PYTHONPATH = "backend"
+$env:CPU_ONLY = "true"
+$env:CUDA_VISIBLE_DEVICES = "-1"
+$env:AVATAR_MODE = "static"
+$env:SEMANTIC_ANIMATION_ENABLED = "false"
+backend/.venv/Scripts/python.exe -m pytest backend/tools/test_cache_publication_hotfix.py backend/tests/test_prev_videos_cache.py -q
 ```
 
----
+The accepted result was 38 passed. The broad offline acceptance run reported one historical failure and two historical collection errors; see [cache_publication_v2_acceptance_report.md](project_reports/validation/cache_publication_v2_acceptance_report.md). Do not treat those existing issues as passing tests.
 
-## ❓ Troubleshooting
+## Known limitations
 
-- **`ffmpeg: command not found`**  
-  Ensure FFmpeg is installed and added to your system's `PATH`. Restart your terminal after installing.
-- **Wav2Lip runs slowly on CPU**  
-  Verify that your NVIDIA drivers and CUDA-enabled PyTorch are installed (`torch.cuda.is_available()` returns `True`). The project uses optimized batch execution that processes all chunks in memory once GPU acceleration is active.
-- **Missing `wav2lip_gan.pth`**  
-  Ensure the checkpoint is downloaded and placed into `backend/Wav2Lip/checkpoints/wav2lip_gan.pth`.
-- **Manim installation on Linux/macOS**  
-  If Manim scenes fail to render, ensure system libraries like Cairo and Pango are installed (`sudo apt install libcairo2-dev libpango1.0-dev`).
+- Overall Phase 5.6 acceptance is conditional. Matched end-to-end parity against a pre-adaptive release is unverified.
+- The real Oracle Linux/ARM64 host, its font metrics, FFmpeg throughput, and OCI storage permissions were not directly validated.
+- Live external-image retrieval quality and latency were not exercised by the accepted Power BI video because restricted routing selected local slides for every scene.
+- Semantic animation remains opt-in and disabled by default.
+- Three historical backend test issues remain documented in the V2 acceptance report.
+- A cross-process first-publication race on a shared Linux cache directory remains a limitation.
 
----
+## Future improvements (not implemented)
 
-## 📄 License
+- Semantic icon-based rendering using Lucide, Tabler, or compatible SVG assets.
+- Topic-aware icon selection through the existing slide planner.
+- Richer educational illustrations using the current visual architecture.
+- Consider semantic-animation default-on only after independent acceptance.
+- Matched FFmpeg performance investigation without reducing output quality.
+- Controlled live external-image retrieval validation.
 
-This project is licensed under the [MIT License](LICENSE).
+## Documentation
+
+- [Technical architecture](ARCHITECTURE.md)
+- [Project status and deferred work](PROJECT_STATE.md)
+- [Phase 5.6 independent acceptance](project_reports/validation/phase5_6_final_acceptance_report.md)
+- [Cache publication V2 independent acceptance](project_reports/validation/cache_publication_v2_acceptance_report.md)
+- [Live video quality acceptance](project_reports/validation/live_video_quality_acceptance_report.md)

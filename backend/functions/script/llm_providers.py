@@ -16,6 +16,12 @@ import random
 from typing import Optional, Literal
 from dotenv import load_dotenv
 
+def storyboard_generation_options(animation_enabled=False):
+    return {
+        "max_tokens": 6000 if animation_enabled else 3500,
+        "reasoning_effort": "low" if animation_enabled else None,
+    }
+
 
 def _resolve_cerebras_key() -> Optional[str]:
     """Resolve Cerebras API key from env, .env file, or apikeys.json."""
@@ -78,13 +84,15 @@ class CerebrasDirectChatModel:
     Zero-wrapper fallback adapter using standard openai.OpenAI client
     targeting Cerebras Inference endpoint. Implements .invoke(messages).
     """
-    def __init__(self, model: str, api_key: str, temperature: float = 0.3, max_tokens: int = 1500, json_mode: bool = False):
+    def __init__(self, model: str, api_key: str, temperature: float = 0.3, max_tokens: int = 1500, json_mode: bool = False, response_format: Optional[dict] = None, reasoning_effort: Optional[str] = None):
         import openai
         self.model = model
         self.client = openai.OpenAI(base_url="https://api.cerebras.ai/v1", api_key=api_key)
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.json_mode = json_mode
+        self.response_format = response_format
+        self.reasoning_effort = reasoning_effort
 
     def invoke(self, messages):
         formatted = []
@@ -107,8 +115,12 @@ class CerebrasDirectChatModel:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
-        if self.json_mode:
+        if self.response_format:
+            kwargs["response_format"] = self.response_format
+        elif self.json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if self.reasoning_effort:
+            kwargs["reasoning_effort"] = self.reasoning_effort
 
         resp = self.client.chat.completions.create(**kwargs)
         content = resp.choices[0].message.content or ""
@@ -128,6 +140,8 @@ def get_chat_model(
     temperature: float = 0.3,
     max_tokens: int = 4000,
     json_mode: bool = False,
+    response_format: Optional[dict] = None,
+    reasoning_effort: Optional[str] = None,
 ):
     """
     Return a LangChain ChatModel instance.
@@ -142,12 +156,15 @@ def get_chat_model(
         temperature: Sampling temperature.
         max_tokens: Max output tokens.
         json_mode: If True, request JSON-structured output.
+        reasoning_effort: Optional Cerebras GPT-OSS effort (low, medium, high).
 
     Returns:
         A LangChain BaseChatModel instance.
     """
     cerebras_key = _resolve_cerebras_key()
     gemini_key = _resolve_gemini_key()
+    if reasoning_effort not in {None, "low", "medium", "high"}:
+        raise ValueError("reasoning_effort must be low, medium, or high")
 
     model_kwargs = {}
 
@@ -165,8 +182,11 @@ def get_chat_model(
                 "temperature": temperature,
                 "max_tokens": effective_tokens,
             }
-            if json_mode:
-                kwargs["model_kwargs"] = {"response_format": {"type": "json_object"}}
+            if reasoning_effort and "gpt-oss" in cerebras_model.lower():
+                kwargs["reasoning_effort"] = reasoning_effort
+            model_kwargs = {"response_format": response_format or {"type": "json_object"}} if response_format or json_mode else {}
+            if model_kwargs:
+                kwargs["model_kwargs"] = model_kwargs
             chat = ChatCerebras(**kwargs)
             print(f"[LLM Provider] Using Cerebras ({cerebras_model}) via langchain_cerebras")
             return chat
@@ -183,8 +203,11 @@ def get_chat_model(
                 "temperature": temperature,
                 "max_tokens": effective_tokens,
             }
-            if json_mode:
-                kwargs["model_kwargs"] = {"response_format": {"type": "json_object"}}
+            model_kwargs = {"response_format": response_format or {"type": "json_object"}} if response_format or json_mode else {}
+            if reasoning_effort and "gpt-oss" in cerebras_model.lower():
+                model_kwargs["reasoning_effort"] = reasoning_effort
+            if model_kwargs:
+                kwargs["model_kwargs"] = model_kwargs
             chat = ChatOpenAI(**kwargs)
             print(f"[LLM Provider] Using Cerebras ({cerebras_model}) via langchain_openai")
             return chat
@@ -199,6 +222,8 @@ def get_chat_model(
                 temperature=temperature,
                 max_tokens=effective_tokens,
                 json_mode=json_mode,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort if "gpt-oss" in cerebras_model.lower() else None,
             )
             print(f"[LLM Provider] Using Cerebras ({cerebras_model}) via direct OpenAI client")
             return chat
@@ -220,6 +245,11 @@ def get_chat_model(
             }
 
             chat = ChatGoogleGenerativeAI(**kwargs)
+            if response_format:
+                schema = response_format.get("json_schema", {}).get("schema")
+                if schema is None:
+                    raise ValueError("Gemini fallback requires a JSON Schema response format")
+                chat = chat.bind(response_mime_type="application/json", response_json_schema=schema)
             print("[LLM Provider] Using Gemini (gemini-2.5-flash-lite)")
             return chat
         except Exception as e:
@@ -233,7 +263,7 @@ def get_chat_model(
     )
 
 
-def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=False) -> str:
+def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=False, response_format=None, reasoning_effort=None) -> str:
     """
     Invoke LLM with automatic Cerebras → Gemini fallback.
 
@@ -242,6 +272,7 @@ def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=F
         temperature: Sampling temperature.
         max_tokens: Max output tokens.
         json_mode: If True, request JSON output.
+        reasoning_effort: Optional Cerebras GPT-OSS reasoning effort.
 
     Returns:
         The LLM response content as a string.
@@ -258,7 +289,7 @@ def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=F
     import time
     last_error = None
     for provider in providers:
-        max_attempts = 2 if provider == "cerebras" else 1
+        max_attempts = 1 if response_format or provider != "cerebras" else 2
         for attempt in range(1, max_attempts + 1):
             try:
                 chat = get_chat_model(
@@ -266,6 +297,8 @@ def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=F
                     temperature=temperature,
                     max_tokens=max_tokens,
                     json_mode=json_mode,
+                    response_format=response_format,
+                    reasoning_effort=reasoning_effort,
                 )
                 response = chat.invoke(messages)
                 content = response.content if hasattr(response, "content") else str(response)

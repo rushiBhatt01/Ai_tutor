@@ -6,20 +6,21 @@ from dataclasses import dataclass
 from typing import Literal
 
 
-VisualStrategy = Literal["manim", "web_image", "pillow", "hybrid_image", "hybrid_gif"]
-
-SUPPORTED_ANIMATIONS = {"bfs", "dfs", "binary_search", "linear_search", "bubble_sort", "merge_sort", "sorting", "sort"}
-ALGORITHM_CUES = re.compile(
-    r"\b(?:bfs|breadth[ -]first(?: search)?|dfs|depth[ -]first(?: search)?|"
-    r"binary search|linear search|breadth[ -]first traversal|depth[ -]first traversal|"
-    r"merge[ -]sort|bubble[ -]sort|quick[ -]sort|insertion[ -]sort|sorting algorithms?|sorting|sort|"
-    r"graph traversal|tree traversal)\b",
-    re.IGNORECASE,
-)
+VisualStrategy = Literal["web_image", "pillow", "hybrid_image", "hybrid_gif", "semantic_animation"]
 REAL_WORLD_CUES = re.compile(
     r"\b(?:photosynthesis|cell(?:s| division)?|organism|ecosystem|plant|animal|"
     r"human body|heart|lung|brain|bacteria|microbe|mountain|ocean|river|volcano|"
     r"planet|moon|solar system|weather|cloud|rock formation|fossil|microscope)\b",
+    re.IGNORECASE,
+)
+RESTRICTED_VISUAL_CUES = re.compile(
+    r"\b(?:photosynthesis|mitosis|meiosis|cell(?:ular)? (?:structure|division|biology)|plant cell|animal cell|"
+    r"chromosomes?|microscop(?:e|ic|y)|scientific process|(?:biological|chemical|molecular) (?:process|reaction)|reaction|division|"
+    r"(?:oxygen|carbon dioxide|glucose) (?:production|release|uptake)|anatom(?:y|ical)|human heart|heart chambers|"
+    r"internal organs?|organ system|tissues?|arter(?:y|ies)|veins?|wafer(?:[- ]level)?|semiconductor fabrication|photolithograph(?:y|ic)|sub[- ]micron|"
+    r"(?:abstract|conceptual|modular)\s+(?:(?:system|systems|software|cloud|data[- ]center)\s+)?architecture|"
+    r"(?:cloud|software|systems?) scalability|"
+    r"source code|code snippet|pseudocode|syntax)\b",
     re.IGNORECASE,
 )
 PHYSICAL_TECH_CUES = re.compile(
@@ -45,7 +46,17 @@ TECHNICAL_DIAGRAM_CUES = re.compile(
     r"cloud|framework|microservices?|ontology|entity)\b",
     re.IGNORECASE,
 )
-KNOWN_REQUESTS = {"slide", "pillow", "manim", "web_image", "hybrid_image", "hybrid_gif"}
+MATH_PLOT_CUES = re.compile(
+    r"\b(?:(?:loss|cost|objective|mathematical|quadratic|linear|exponential|logarithmic)\s+(?:function|curve|plot|graph)"
+    r"|function\s+(?:graph|plot)|(?:plot|graph)\s+(?:of\s+)?(?:a\s+)?(?:function|equation)"
+    r"|coordinate\s+(?:plot|graph|plane)|optimization\s+curve|supply\s+and\s+demand\s+(?:curve|plot|graph))\b",
+    re.IGNORECASE,
+)
+EXTERNAL_CHART_CUES = re.compile(
+    r"\b(?:published|archival|historical|official|reference|screenshot|dataset|observed data|measurements)\b",
+    re.IGNORECASE,
+)
+KNOWN_REQUESTS = {"slide", "pillow", "web_image", "hybrid_image", "hybrid_gif", "semantic_animation"}
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,10 @@ def _enabled(name, default=True):
     return os.environ.get(name, str(default)).strip().casefold() not in {"0", "false", "no", "off"}
 
 
+def semantic_animation_enabled():
+    return _enabled("SEMANTIC_ANIMATION_ENABLED", False)
+
+
 def route_scene(scene, capabilities=None) -> VisualRoute:
     """Choose one primary strategy from lesson intent and declared capabilities."""
     capabilities = capabilities or {}
@@ -73,56 +88,43 @@ def route_scene(scene, capabilities=None) -> VisualRoute:
     objective = str(_value(scene, "learning_objective", "") or "")
     query = str(_value(scene, "visual_query", "") or "")
     headline = str(_value(scene, "on_screen_text", "") or "")
-    lesson_text = " ".join((objective, concept, narration, query, headline))
-    spec = _value(scene, "manim_spec")
-    topic_type = str((spec or {}).get("topic_type", "")).strip().casefold()[:80] if isinstance(spec, dict) else ""
-    has_algorithm_intent = bool(ALGORITHM_CUES.search(lesson_text))
+    lesson_text = " ".join((
+        str(_value(scene, "topic", "") or ""), objective, concept, narration, query, headline,
+        str(_value(scene, "must_show", "") or ""),
+    ))
     has_real_world_subject = bool(REAL_WORLD_CUES.search(lesson_text))
     has_physical_tech = bool(PHYSICAL_TECH_CUES.search(lesson_text))
     has_technical_diagram = bool(TECHNICAL_DIAGRAM_CUES.search(lesson_text))
     has_motion_cues = bool(MOTION_ANIMATION_CUES.search(lesson_text))
-    manim_available = capabilities.get("manim", _enabled("MANIM_ENABLED"))
     web_images_available = capabilities.get("web_image", _enabled("IMAGE_SEARCH_ENABLED"))
+
+    analogy_pair = bool(re.search(r"\b(?:analogy|metaphor)\b", query, re.I)) or (
+        "," in query and re.search(r"\b(?:analogy|metaphor)\b", concept, re.I)
+    )
+    if (RESTRICTED_VISUAL_CUES.search(lesson_text) or analogy_pair
+            or (MATH_PLOT_CUES.search(lesson_text) and not EXTERNAL_CHART_CUES.search(lesson_text))):
+        return VisualRoute("pillow", "This process, abstract, code, or mathematical visual is safer as a Pillow slide.")
+    if requested == "semantic_animation":
+        if semantic_animation_enabled() and isinstance(_value(scene, "animation_spec"), dict):
+            return VisualRoute("semantic_animation", "Storyboard supplied a semantic timeline and animation is enabled.")
+        return VisualRoute("pillow", "Semantic animation is disabled or missing a specification; using Pillow.")
 
     if requested not in KNOWN_REQUESTS:
         return VisualRoute("pillow", f"Unrecognized requested strategy '{requested}'; using Pillow.")
 
-    if has_algorithm_intent and requested == "manim":
-        if not isinstance(spec, dict) or not topic_type:
-            return VisualRoute("pillow", "Algorithm animation has no valid specification; using Pillow.")
-        if topic_type not in SUPPORTED_ANIMATIONS:
-            if manim_available:
-                return VisualRoute("manim", f"Unsupported template '{topic_type}'; will attempt dynamic LLM generation.")
-            if web_images_available:
-                return VisualRoute("hybrid_image", f"Unsupported animation '{topic_type}' and Manim disabled; using a hybrid slide with architectural diagram.")
-            return VisualRoute("pillow", f"Unsupported animation '{topic_type}'; using Pillow.")
-        if not manim_available:
-            return VisualRoute("pillow", "Manim is disabled; using Pillow.")
-        return VisualRoute("manim", f"{topic_type} animation supports the scene's algorithm walkthrough.")
-
-    # A valid algorithm spec may upgrade a generic storyboard slide to animation.
-    if has_algorithm_intent and isinstance(spec, dict) and topic_type in SUPPORTED_ANIMATIONS:
-        if manim_available:
-            return VisualRoute("manim", f"{topic_type} animation supports the scene's algorithm walkthrough.")
-        return VisualRoute("pillow", "Manim is disabled; using a Pillow explanation slide.")
-
-    if has_real_world_subject and web_images_available:
-        return VisualRoute("web_image", "A real-world subject benefits from a relevant educational image.")
-
     if requested == "web_image" and not web_images_available:
         return VisualRoute("pillow", "Web image retrieval is disabled; using Pillow.")
-    if requested == "manim":
-        if topic_type and topic_type not in SUPPORTED_ANIMATIONS:
-            if manim_available:
-                return VisualRoute("manim", f"Unsupported template '{topic_type}'; will attempt dynamic LLM generation.")
-            if web_images_available:
-                return VisualRoute("hybrid_image", f"Unsupported animation '{topic_type}'; using a hybrid slide with architectural diagram.")
-            return VisualRoute("pillow", f"Unsupported animation '{topic_type}'; using Pillow.")
-        if web_images_available:
-            return VisualRoute("hybrid_image", "The scene is explanatory rather than algorithmic; using a hybrid slide with architectural diagram.")
-        return VisualRoute("pillow", "The scene is explanatory rather than algorithmic; animation is not needed.")
-    if requested == "web_image" and not has_real_world_subject:
-        return VisualRoute("pillow", "No clear real-world image subject was identified; using Pillow.")
+    if requested == "web_image":
+        subject = query.strip() or concept.strip()
+        analogy_pair = "," in query and re.search(r"\b(?:analogy|metaphor)\b", concept.strip(), re.I)
+        if not subject or analogy_pair or re.search(
+            r"\b(?:source code|code (?:snippet|example)|pseudocode|syntax|abstract concept|"
+            r"metaphor|definition|theorem|logical expression)\b", subject, re.I,
+        ):
+            return VisualRoute("pillow", "The requested subject is better explained on a text slide.")
+        return VisualRoute("web_image", "Storyboard requested an external image for this subject.")
+    if has_real_world_subject and web_images_available:
+        return VisualRoute("web_image", "A real-world subject benefits from a relevant educational image.")
 
     # ── Hybrid visual routing for physical/tech topics ──
     if requested in {"hybrid_gif", "hybrid_image"}:

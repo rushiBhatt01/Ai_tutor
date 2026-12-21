@@ -151,7 +151,7 @@ def create_image_videos(timestamp, chunk_ids=None, preserved_chunk_ids=()):
         if chunk_id in preserved_chunk_ids:
             probe_visual_video(output_path)
             completed_ids.add(chunk_id)
-            print(f"[{idx + 1}/{total_files}] [OK] Reusing pre-rendered video (Manim): {output_path}")
+            print(f"[{idx + 1}/{total_files}] [OK] Reusing pre-rendered video: {output_path}")
             continue
 
         try:

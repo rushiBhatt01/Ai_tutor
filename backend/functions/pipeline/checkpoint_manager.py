@@ -155,6 +155,8 @@ def update_stage_status(
         chunk_data["status"] = status
         if error:
             chunk_data["error"] = error
+        elif status == "COMPLETED":
+            chunk_data.pop("error", None)
         if status == "RUNNING":
             chunk_data["attempts"] = chunk_data.get("attempts", 0) + 1
     else:
@@ -172,11 +174,22 @@ def update_stage_status(
                     "message": error,
                     "timestamp": datetime.now().isoformat()
                 }
+            elif status == "COMPLETED":
+                stage_info.pop("error", None)
+                if (cp.get("error_summary") or {}).get("stage") == stage:
+                    cp["error_summary"] = None
 
     if status == "FAILED":
         cp["overall_status"] = "FAILED"
         cp["resumability_status"] = "RESUMABLE"
         cp["execution_lock"] = False
+    elif stage == "validation" and status == "COMPLETED" and all(
+        item.get("status") == "COMPLETED" for item in cp["stages"].values()
+    ):
+        cp["overall_status"] = "COMPLETED"
+        cp["resumability_status"] = "COMPLETED"
+        cp["execution_lock"] = False
+        cp["error_summary"] = None
 
     if stage == "sadtalker" and "wav2lip" in cp["stages"]:
         cp["stages"]["wav2lip"] = stage_info.copy()

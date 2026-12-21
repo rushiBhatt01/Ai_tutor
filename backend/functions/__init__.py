@@ -3,7 +3,7 @@ Video Tutorial Generator - Functions Package
 Categorized into domain-specific subpackages:
   - audio: TTS and speech generation
   - image: Slide rendering, diagram generation, image providers & ranking
-  - video: Video rendering (Manim), video clip generation, avatar sync, video combining
+  - video: Video clip generation, avatar sync, video combining
   - script: Script generation, storyboard planning, schema, LLM providers
   - visual: Visual specs, routing, artifacts, acceptance testing
   - pipeline: Orchestration, caching, DAG evaluator, checkpointing
@@ -21,8 +21,7 @@ _LEGACY_MODULES = [
     ("image_providers", "functions.image.image_providers"),
     ("semantic_visual_matcher", "functions.image.semantic_visual_matcher"),
     ("generate_queries_function", "functions.image.generate_queries_function"),
-    ("manim_renderer", "functions.video.manim_renderer"),
-    ("manim_worker", "functions.video.manim_worker"),
+    ("visual_renderer", "functions.visual.visual_renderer"),
     ("create_image_videos_function", "functions.video.create_image_videos_function"),
     ("create_video_from_audio_function", "functions.video.create_video_from_audio_function"),
     ("combine_videos_function", "functions.video.combine_videos_function"),

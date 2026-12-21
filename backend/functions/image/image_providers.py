@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -21,6 +22,9 @@ from functions.visual.visual_artifacts import atomic_output
 
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_STATE = {}
+_DIAGRAM_QUERY = re.compile(r"\b(?:diagrams?|labeled|labelled|cutaways?|cross[- ]sections?|schematics?|illustrations?)\b", re.I)
+_INITIAL_CANDIDATES = 6
+_RETRIEVAL_BUDGET_SECONDS = 12
 
 
 @dataclass
@@ -41,7 +45,11 @@ class Candidate:
 class ImageProvider(Protocol):
     name: str
 
-    def search(self, query: str, limit: int) -> list[Candidate]: ...
+    def search(self, query: str, limit: int, deadline=None) -> list[Candidate]: ...
+
+
+class RetrievalDeadlineExceeded(TimeoutError):
+    pass
 
 
 class RetryableProviderError(RuntimeError):
@@ -74,7 +82,11 @@ class HttpProvider:
         self.last_request = 0.0
         self.cooldown_until = 0.0
 
-    def get(self, url, **kwargs):
+    def get_json(self, url, deadline=None, **kwargs):
+        with closing(self.get(url, deadline=deadline, **kwargs)) as response:
+            return response.json()
+
+    def get(self, url, deadline=None, **kwargs):
         headers = kwargs.get("headers") or {}
         authorization = headers.get("Authorization") or getattr(self, "access_key", None)
         if not authorization:
@@ -85,52 +97,64 @@ class HttpProvider:
         bucket = (self.name, urlparse(url).hostname or "", credential_id)
         spacing = max(0.0, float(self.config.get("min_request_interval_seconds", 1.0)))
 
-        # Serialize requests in one quota bucket so separate service instances
-        # cannot race through the same provider interval or a shared cooldown.
-        with _RATE_LIMIT_LOCK:
-            state = _RATE_LIMIT_STATE.setdefault(bucket, {
-                "last_request": 0.0, "cooldown_until": 0.0, "min_interval": spacing,
-            })
-            state["min_interval"] = max(state["min_interval"], spacing)
-            now = time.monotonic()
-            cooldown_remaining = state["cooldown_until"] - now
-            self.cooldown_until = state["cooldown_until"]
-            if cooldown_remaining > 0:
-                raise RetryableProviderError(
-                    f"{self.name} is cooling down after rate limiting", cooldown_remaining,
-                )
-            remaining = max(0.0, state["min_interval"] - (now - state["last_request"]))
-            if remaining > 0:
-                time.sleep(remaining)
-            state["last_request"] = time.monotonic()
-            self.last_request = state["last_request"]
-            response = self.session.get(url, timeout=(3.05, 12), **kwargs)
+        while True:
+            with _RATE_LIMIT_LOCK:
+                state = _RATE_LIMIT_STATE.setdefault(bucket, {
+                    "last_request": float("-inf"), "cooldown_until": 0.0, "min_interval": spacing,
+                })
+                state["min_interval"] = max(state["min_interval"], spacing)
+                now = time.monotonic()
+                cooldown_remaining = state["cooldown_until"] - now
+                self.cooldown_until = state["cooldown_until"]
+                if cooldown_remaining > 0:
+                    raise RetryableProviderError(
+                        f"{self.name} is cooling down after rate limiting", cooldown_remaining,
+                    )
+                remaining = state["last_request"] + state["min_interval"] - now
+                if deadline is not None and (now >= deadline or remaining >= deadline - now):
+                    raise RetrievalDeadlineExceeded("Image retrieval deadline expired during provider pacing")
+                if remaining <= 0:
+                    state["last_request"] = self.last_request = now
+                    break
+            time.sleep(remaining)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RetrievalDeadlineExceeded("Image retrieval deadline expired before HTTP request")
+            kwargs["timeout"] = (min(3.05, remaining), min(12, remaining))
+        response = self.session.get(url, timeout=kwargs.pop("timeout", (3.05, 12)), **kwargs)
+        try:
             if response.status_code == 429:
                 delay = _retry_delay(response)
-                state["cooldown_until"] = time.monotonic() + delay
-                self.cooldown_until = state["cooldown_until"]
+                with _RATE_LIMIT_LOCK:
+                    state["cooldown_until"] = max(state["cooldown_until"], time.monotonic() + delay)
+                    self.cooldown_until = state["cooldown_until"]
                 raise RetryableProviderError(f"{self.name} rate limited the request", delay)
             response.raise_for_status()
-            return response
+        except Exception:
+            response.close()
+            raise
+        return response
 
 
 class WikimediaCommonsProvider(HttpProvider):
     name = "wikimedia_commons"
     endpoint = "https://commons.wikimedia.org/w/api.php"
 
-    def search(self, query, limit):
+    def search(self, query, limit, deadline=None):
         stop_words = {"a", "an", "and", "are", "as", "at", "by", "for", "from", "in",
                       "is", "it", "of", "on", "or", "that", "the", "this", "to", "with",
-                      "illustration", "diagram", "showing"}
+                      "showing"}
         words = [w for w in re.findall(r"[\w'-]+", str(query)) if w.casefold() not in stop_words]
         clean_query = " ".join(words[:5]) if words else str(query)
-        response = self.get(self.config.get("endpoint", self.endpoint), params={
+        file_type = "bitmap|drawing" if _DIAGRAM_QUERY.search(clean_query) else "bitmap"
+        data = self.get_json(self.config.get("endpoint", self.endpoint), deadline=deadline, params={
             "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": f"filetype:bitmap {clean_query}", "gsrnamespace": 6,
+            "gsrsearch": f"filetype:{file_type} {clean_query}", "gsrnamespace": 6,
             "gsrlimit": min(limit, 20), "prop": "imageinfo",
             "iiprop": "url|size|extmetadata", "iiurlwidth": 1280,
         })
-        pages = response.json().get("query", {}).get("pages", {}).values()
+        pages = data.get("query", {}).get("pages", {}).values()
         output = []
         for page in pages:
             info = (page.get("imageinfo") or [{}])[0]
@@ -154,15 +178,15 @@ class PexelsProvider(HttpProvider):
     name = "pexels"
     endpoint = "https://api.pexels.com/v1/search"
 
-    def search(self, query, limit):
+    def search(self, query, limit, deadline=None):
         api_key = self.config.get("api_key") or os.environ.get(self.config.get("api_key_env", "PEXELS_API_KEY"))
         if not api_key:
             return []
-        response = self.get(self.config.get("endpoint", self.endpoint),
+        data = self.get_json(self.config.get("endpoint", self.endpoint), deadline=deadline,
                             headers={"Authorization": api_key},
                             params={"query": query, "per_page": min(limit, 20), "orientation": "landscape"})
         output = []
-        for photo in response.json().get("photos", []):
+        for photo in data.get("photos", []):
             src = photo.get("src", {})
             image_url = src.get("large") or src.get("large2x")
             if not image_url:
@@ -187,15 +211,15 @@ class UnsplashProvider(HttpProvider):
         if self.access_key:
             self.session.headers["Authorization"] = f"Client-ID {self.access_key}"
 
-    def search(self, query, limit):
+    def search(self, query, limit, deadline=None):
         if not self.access_key:
             return []
-        response = self.get(self.config.get("endpoint", self.endpoint), params={
+        data = self.get_json(self.config.get("endpoint", self.endpoint), deadline=deadline, params={
             "query": query, "per_page": min(limit, 30), "orientation": "landscape",
             "content_filter": "high",
         })
         output = []
-        for photo in response.json().get("results", []):
+        for photo in data.get("results", []):
             urls, links, user = photo.get("urls", {}), photo.get("links", {}), photo.get("user", {})
             image_url = urls.get("regular")
             creator = user.get("name")
@@ -222,7 +246,7 @@ class PixabayProvider(HttpProvider):
             config.get("api_key_env", "PIXABAY_API_KEY")
         )
 
-    def search(self, query: str, limit: int) -> list[Candidate]:
+    def search(self, query: str, limit: int, deadline=None) -> list[Candidate]:
         if not self.api_key:
             return []
         # Pixabay API strictly restricts q to at most 100 characters
@@ -230,19 +254,19 @@ class PixabayProvider(HttpProvider):
         if len(clean_query) > 100:
             parts = clean_query[:100].rsplit(" ", 1)
             clean_query = parts[0] if len(parts) > 1 and parts[0] else clean_query[:100]
-        response = self.get(
-            self.config.get("endpoint", self.endpoint),
+        data = self.get_json(
+            self.config.get("endpoint", self.endpoint), deadline=deadline,
             params={
                 "key": self.api_key,
                 "q": clean_query,
-                "image_type": "photo",
+                "image_type": "all" if _DIAGRAM_QUERY.search(clean_query) else "photo",
                 "per_page": min(max(limit, 3), 50),
                 "safesearch": "true",
                 "orientation": "horizontal",
             },
         )
         output = []
-        for hit in response.json().get("hits", []):
+        for hit in data.get("hits", []):
             preview = hit.get("previewURL", "")
             image_url = None
             width = int(hit.get("imageWidth") or hit.get("webformatWidth") or 1280)
@@ -370,11 +394,11 @@ class ImageSearchService:
         self.feature_evaluator = feature_evaluator
 
     META_PROMPT_WORDS = {
-        "illustration", "illustrations", "depicting", "showing", "side", "comparison",
+        "depicting", "showing", "side", "comparison",
         "versus", "vs", "representation", "concept", "metaphor", "analogous", "analogy",
         "symbolic", "glowing", "hyper-realistic", "photorealistic", "image", "photo",
-        "picture", "drawing", "diagram", "graphic", "render", "3d", "vector",
-        "clipart", "wallpaper", "background", "style", "view", "labeled"
+        "picture", "graphic", "render", "3d",
+        "clipart", "wallpaper", "background", "style", "view", "clear", "educational",
     }
 
     @staticmethod
@@ -388,41 +412,33 @@ class ImageSearchService:
 
     @staticmethod
     def build_query(narration, visual_goal, topic_name=None):
-        goal_words = ImageSearchService._clean_keywords(visual_goal)
-        topic_words = ImageSearchService._clean_keywords(topic_name) if topic_name else []
-        combined = []
-        for w in topic_words[:3]:
-            if w.casefold() not in [x.casefold() for x in combined]:
-                combined.append(w)
-        for w in goal_words:
-            if w.casefold() not in [x.casefold() for x in combined]:
-                combined.append(w)
-            if len(combined) >= 5:
-                break
-        if combined:
-            return " ".join(combined[:5])
-        narration_words = ImageSearchService._clean_keywords(narration)
-        fallback = (topic_words[:2] + narration_words)[:5]
-        return " ".join(fallback) if fallback else (str(topic_name or narration or "technology")[:30])
+        clean = ImageSearchService._clean_keywords
+        goal_words = clean(visual_goal)
+        words = goal_words or clean(topic_name)[:3] + clean(narration)
+        if goal_words and len(set(word.casefold() for word in goal_words)) <= 3:
+            words = goal_words + clean(topic_name)
+        unique = {}
+        for word in words:
+            unique.setdefault(word.casefold(), word)
+        return " ".join(list(unique.values())[:5]) or str(topic_name or narration or "technology")[:30]
 
     @staticmethod
     def refine_query(narration, visual_goal, must_show=None, topic_name=None):
-        stop_words = {"a", "an", "and", "are", "as", "at", "by", "for", "from", "in",
-                      "is", "it", "of", "on", "or", "that", "the", "this", "to", "with"}
         required = ImageSearchService._normalize_features(must_show)
-        content_words = [word for word in re.findall(r"[\w'-]+", narration)
-                         if word.casefold() not in stop_words and word.casefold() not in ImageSearchService.META_PROMPT_WORDS]
-        focus = required or content_words[:5]
-        refined = ImageSearchService.build_query(" ".join(focus), visual_goal, topic_name=topic_name)
         base = ImageSearchService.build_query(narration, visual_goal, topic_name=topic_name)
-        if refined.casefold() == base.casefold():
-            refined = f"{refined} hardware photo" if topic_name else f"{refined} educational photograph"
-        return refined
+        clean = ImageSearchService._clean_keywords
+        base_words = {word.casefold() for word in clean(base)}
+        context = required + [topic_name or ""]
+        additions = [word for word in clean(" ".join(context)) if word.casefold() not in base_words]
+        if additions:
+            # Keep the concrete query intact where possible and leave room for missing context.
+            return ImageSearchService.build_query(narration, " ".join(clean(base)[:4] + additions))
+        return base
 
     def _cache_paths(self, query, provider, constraints_key=""):
         root = Path(self.config.cache_dir or os.path.join(os.path.dirname(__file__), "..", "..", "cache", "images")).resolve()
         policy = {
-            "cache_schema": 3,
+            "cache_schema": 4 if provider == "accepted" else 3,
             "providers": self.config.providers,
             "semantic_threshold": self.config.min_semantic_score,
             "required_feature_threshold": self.config.min_required_feature_score,
@@ -463,8 +479,8 @@ class ImageSearchService:
         return required, excluded
 
     @staticmethod
-    def _constraints_key(must_show, must_not_show):
-        return json.dumps({"must_show": must_show, "must_not_show": must_not_show},
+    def _constraints_key(must_show, must_not_show, topic_name=None):
+        return json.dumps({"must_show": must_show, "must_not_show": must_not_show, "topic": topic_name},
                           sort_keys=True, separators=(",", ":"))
 
     def _feature_scores_pass(self, record, must_show, must_not_show):
@@ -483,13 +499,13 @@ class ImageSearchService:
                     for feature in must_not_show)
         )
 
-    def _accepted_paths(self, query, must_show=None, must_not_show=None):
+    def _accepted_paths(self, query, must_show=None, must_not_show=None, topic_name=None):
         required, excluded = self._validated_constraints(must_show, must_not_show)
-        return self._cache_paths(query, "accepted", self._constraints_key(required, excluded))
+        return self._cache_paths(query, "accepted", self._constraints_key(required, excluded, topic_name))
 
-    def _cached(self, query, provider, must_show=None, must_not_show=None):
+    def _cached(self, query, provider, must_show=None, must_not_show=None, topic_name=None):
         required_features, excluded_features = self._validated_constraints(must_show, must_not_show)
-        constraints_key = self._constraints_key(required_features, excluded_features)
+        constraints_key = self._constraints_key(required_features, excluded_features, topic_name)
         image, meta = self._cache_paths(query, provider, constraints_key)
         if not image.is_file() or not meta.is_file():
             return None
@@ -574,39 +590,48 @@ class ImageSearchService:
             or (provider == "pixabay" and (hostname.endswith(".pixabay.com") or hostname == "pixabay.com"))
         )
 
-    def _download(self, provider, candidate, query):
+    def _download(self, provider, candidate, query, deadline=None):
         parsed = urlparse(candidate.image_url)
         if parsed.scheme != "https" or not parsed.hostname:
             return None
         if not self._host_allowed(provider.name, parsed.hostname):
             return None
-        response = provider.get(candidate.image_url, stream=True, allow_redirects=False)
-        if response.is_redirect:
-            location = urlparse(response.headers.get("Location", ""))
-            host = location.hostname or ""
-            same_provider = host == parsed.hostname or (
-                parsed.hostname.endswith(".wikimedia.org") and host.endswith(".wikimedia.org")
-            ) or (parsed.hostname.endswith(".pexels.com") and host.endswith(".pexels.com")) or (
-                parsed.hostname.endswith(".pixabay.com") and host.endswith(".pixabay.com")
-            )
-            if location.scheme != "https" or not same_provider:
-                return None
-            response = provider.get(response.headers["Location"], stream=True, allow_redirects=False)
-            if response.is_redirect:
-                return None
-        if not response.headers.get("Content-Type", "").lower().startswith("image/"):
-            return None
         max_bytes = self.config.max_download_bytes
-        if int(response.headers.get("Content-Length", "0") or 0) > max_bytes:
-            return None
+        url = candidate.image_url
+        for redirect_count in range(2):
+            remaining = deadline - time.monotonic() if deadline is not None else 12
+            if remaining <= 0:
+                raise RetrievalDeadlineExceeded("Image retrieval deadline expired during download")
+            response_context = (
+                provider.get(url, deadline=deadline, timeout=(min(3.05, remaining), min(12, remaining)),
+                             stream=True, allow_redirects=False)
+                if deadline is not None else provider.get(url, stream=True, allow_redirects=False)
+            )
+            with closing(response_context) as response:
+                if response.is_redirect:
+                    url = response.headers.get("Location", "")
+                    location = urlparse(url)
+                    host = location.hostname or ""
+                    same_provider = host == parsed.hostname or any(
+                        parsed.hostname.endswith(suffix) and host.endswith(suffix)
+                        for suffix in (".wikimedia.org", ".pexels.com", ".pixabay.com")
+                    )
+                    if redirect_count or location.scheme != "https" or not same_provider:
+                        return None
+                    continue
+                if not response.headers.get("Content-Type", "").lower().startswith("image/"):
+                    return None
+                if int(response.headers.get("Content-Length", "0") or 0) > max_bytes:
+                    return None
+                data = bytearray()
+                for chunk in response.iter_content(65536):
+                    data.extend(chunk)
+                    if len(data) > max_bytes:
+                        return None
+                break
         candidate_key = hashlib.sha256(candidate.image_url.encode()).hexdigest()[:16]
         image_path, meta_path = self._cache_paths(query, f"{provider.name}-{candidate_key}")
         image_path.parent.mkdir(parents=True, exist_ok=True)
-        data = bytearray()
-        for chunk in response.iter_content(65536):
-            data.extend(chunk)
-            if len(data) > max_bytes:
-                return None
         try:
             with Image.open(__import__("io").BytesIO(data)) as image:
                 image.verify()
@@ -629,139 +654,216 @@ class ImageSearchService:
             Path(temporary).write_text(json.dumps(record, indent=2), encoding="utf-8")
         return image_path, record
 
+    def _score_candidates(self, paths, query, topic_anchor, features):
+        from functions.image.semantic_visual_matcher import rank_images, score_image_candidates, score_visual_features
+
+        if self.ranker is None and self.feature_evaluator is None:
+            return score_image_candidates(paths, query, topic_anchor, features)
+        ranker = self.ranker or rank_images
+        feature_evaluator = self.feature_evaluator or score_visual_features
+        return (
+            dict(ranker(query, paths)),
+            dict(ranker(topic_anchor, paths)) if topic_anchor else {},
+            feature_evaluator(paths, features) if features else {},
+        )
+
     def find(self, narration, visual_goal, must_show=None, must_not_show=None, topic_name=None):
+        deadline = time.monotonic() + _RETRIEVAL_BUDGET_SECONDS
         query = self.build_query(narration, visual_goal, topic_name=topic_name)
         must_show, must_not_show = self._validated_constraints(must_show, must_not_show)
         visual_constraints = {"must_show": must_show, "must_not_show": must_not_show}
         attempts, rejected = 0, []
         refined_query = self.refine_query(narration, visual_goal, must_show, topic_name=topic_name)
-        cached = self._cached(query, "accepted", must_show, must_not_show)
+        cached = self._cached(query, "accepted", must_show, must_not_show, topic_name)
         if cached:
             return cached[0], cached[1], query, attempts, rejected
-        for name in self.config.providers:
+        diagram = bool(_DIAGRAM_QUERY.search(visual_goal or query))
+        medium = "diagram" if diagram else "photograph"
+        topic_anchor = f"{topic_name} educational {medium}" if topic_name else None
+        all_features = list(dict.fromkeys(must_show + must_not_show))
+        detail_words = {f: set(self._clean_keywords(f.casefold())) for f in must_show}
+        subject_words = set().union(*detail_words.values())
+        query_words = set(self._clean_keywords(query.casefold()))
+
+        wants_labels = bool(re.search(r"\blabell?ed\b", visual_goal or "", re.I))
+        domain_words = set(self._clean_keywords((topic_name or "").casefold()))
+
+        def metadata_priority(candidate):
+            title_words = set(self._clean_keywords(candidate.title.casefold()))
+            return len(subject_words & title_words), len(query_words & title_words)
+
+        order = sorted(self.config.providers, key=lambda name: diagram and name != "wikimedia_commons")
+        for name in order:
             provider = self.providers.get(name)
             if provider is None:
                 continue
+            primary_query = query
+            if name == "wikimedia_commons" and must_show and len(query.split()) >= 5:
+                # Keep the principal requested feature and short domain context; CLIP uses the full scene.
+                subject = self._clean_keywords(must_show[0])
+                context = [word for word in self._clean_keywords(query) if word.casefold() not in {x.casefold() for x in subject}][:2]
+                context += self._clean_keywords(topic_name or "")[:max(0, 2 - len(context))]
+                primary_query = " ".join(dict.fromkeys(subject + context + (["diagram"] if diagram else [])))
             refine_next = False
+            seen = set()
             for attempt in range(self.config.max_attempts):
+                if time.monotonic() >= deadline:
+                    rejected.append("Image retrieval deadline expired before provider search")
+                    break
                 attempts += 1
-                search_query = refined_query if refine_next else query
+                search_query = refined_query if refine_next else primary_query
                 try:
-                    candidates = provider.search(search_query, self.config.candidate_limit)
-                    local = []
-                    for candidate in candidates:
+                    candidates = (provider.search(search_query, self.config.candidate_limit, deadline=deadline)
+                                  if isinstance(provider, HttpProvider)
+                                  else provider.search(search_query, self.config.candidate_limit))
+                    if time.monotonic() >= deadline:
+                        rejected.append("Image retrieval deadline expired during provider search")
+                        return None, None, query, attempts, rejected
+                    eligible = {}
+                    for candidate in candidates[:self.config.candidate_limit]:
+                        if candidate.image_url in seen:
+                            continue
                         page_url = urlparse(candidate.page_url or "")
+                        image_url = urlparse(candidate.image_url or "")
                         if (page_url.scheme != "https"
                                 or not self._page_host_allowed(name, page_url.hostname or "")
                                 or not self._license_allowed(candidate)):
                             rejected.append(f"{name}: missing or incompatible license/attribution metadata")
                             continue
+                        if image_url.scheme != "https" or not self._host_allowed(name, image_url.hostname or ""):
+                            continue
                         if candidate.width < self.config.min_width or candidate.height < self.config.min_height:
                             rejected.append(f"{name}: image dimensions below quality threshold")
                             continue
-                        downloaded = self._download(provider, candidate, query)
-                        if downloaded:
-                            local.append(downloaded)
-                    if not local:
-                        rejected.append(f"{name}: no downloadable eligible candidates; refining within the attempt budget")
-                        if attempt + 1 < self.config.max_attempts:
-                            refine_next = True
-                            continue
+                        eligible.setdefault(candidate.image_url, candidate)
+                    ordered = sorted(eligible.values(), key=metadata_priority, reverse=True)
+                    if (name == "pixabay" and "wikimedia_commons" in order and len(subject_words) == 1
+                            and subject_words <= query_words and domain_words and domain_words <= query_words
+                            and ordered and not any((subject_words | domain_words)
+                                & set(self._clean_keywords(c.title.casefold())) for c in ordered)):
+                        rejected.append("pixabay: tags support neither the requested detail nor its domain")
                         break
-                    if self.ranker is None:
-                        try:
-                            from functions.image.semantic_visual_matcher import rank_images
-                            ranked = rank_images
-                        except Exception as error:
-                            rejected.append(f"semantic evaluator unavailable: {error}")
+                    downloaded_count = 0
+                    for offset in range(0, len(ordered), _INITIAL_CANDIDATES):
+                        if time.monotonic() >= deadline:
+                            rejected.append("Image retrieval deadline expired before candidate download")
                             break
-                    else:
-                        ranked = self.ranker
-                    scores = ranked(query, [str(item[0]) for item in local])
-                    score_map = dict(scores)
-                    topic_anchor = f"{topic_name} technical educational photograph" if topic_name else None
-                    topic_scores = dict(ranked(topic_anchor, [str(item[0]) for item in local])) if (topic_anchor and ranked) else {}
-                    feature_map = {}
-                    all_features = list(dict.fromkeys(must_show + must_not_show))
-                    if all_features:
-                        if self.feature_evaluator is None:
-                            try:
-                                from functions.image.semantic_visual_matcher import score_visual_features
-                                feature_evaluator = score_visual_features
-                            except Exception as error:
-                                rejected.append(f"visual feature evaluator unavailable: {error}")
+                        local = []
+                        for candidate in ordered[offset:offset + _INITIAL_CANDIDATES]:
+                            if time.monotonic() >= deadline:
+                                rejected.append("Image retrieval deadline expired before candidate download")
                                 break
-                        else:
-                            feature_evaluator = self.feature_evaluator
+                            downloaded = (self._download(provider, candidate, query)
+                                          if "_download" in self.__dict__ else
+                                          self._download(provider, candidate, query, deadline))
+                            seen.add(candidate.image_url)
+                            if downloaded:
+                                local.append(downloaded)
+                        if time.monotonic() >= deadline:
+                            rejected.append("Image retrieval deadline expired during candidate download")
+                            return None, None, query, attempts, rejected
+                        if not local:
+                            continue
+                        downloaded_count += len(local)
+                        paths = [str(path) for path, _ in local]
+                        from functions.image.semantic_visual_matcher import ClipUnavailable
                         try:
-                            feature_map = feature_evaluator(
-                                [str(item[0]) for item in local], all_features,
+                            score_map, topic_scores, feature_map = self._score_candidates(
+                                paths, query, topic_anchor, all_features,
                             )
-                        except Exception as error:
-                            rejected.append(f"visual feature evaluator failed: {error}")
-                            break
-                    # Rank candidates by highest combined relevance score first
-                    local.sort(
-                        key=lambda item: (score_map.get(str(item[0]), 0.0) + topic_scores.get(str(item[0]), 0.0))
-                        if topic_anchor else score_map.get(str(item[0]), 0.0),
-                        reverse=True
-                    )
-                    min_topic = max(0.22, self.config.min_semantic_score - 0.04)
-                    for path, record in local:
-                        sem_score = score_map.get(str(path), 0.0)
-                        top_score = topic_scores.get(str(path), 1.0) if topic_anchor else 1.0
-                        record["semantic_score"] = sem_score
-                        record["topic_score"] = top_score
-                        record["search_query"] = search_query
-                        scores_for_path = feature_map.get(str(path), {})
-                        record["visual_constraints"] = visual_constraints
-                        record["required_feature_scores"] = {
-                            feature: scores_for_path.get(feature) for feature in must_show
-                        }
-                        record["excluded_feature_scores"] = {
-                            feature: scores_for_path.get(feature) for feature in must_not_show
-                        }
-                        features_pass = self._feature_scores_pass(
-                            record, must_show, must_not_show,
+                            if time.monotonic() >= deadline:
+                                rejected.append("Image retrieval deadline expired during CLIP evaluation")
+                                return None, None, query, attempts, rejected
+                        except ClipUnavailable as error:
+                            return None, None, query, attempts, rejected + [str(error)]
+                        # Rank candidates by highest combined relevance score first
+                        local.sort(
+                            key=lambda item: (score_map.get(str(item[0]), 0.0) + topic_scores.get(str(item[0]), 0.0))
+                            if topic_anchor else score_map.get(str(item[0]), 0.0),
+                            reverse=True
                         )
-                        if sem_score >= self.config.min_semantic_score and (topic_anchor is None or top_score >= min_topic):
-                            if not features_pass:
-                                rejected.append(f"{name}: required or excluded visual feature check failed")
-                                refine_next = True
-                                continue
-                            if name == "unsplash":
-                                selected_provider = self.providers[name]
-                                download_url = record.get("download_location")
-                                parsed_download_url = urlparse(download_url or "")
-                                if (parsed_download_url.scheme != "https"
-                                        or parsed_download_url.hostname != "api.unsplash.com"):
-                                    rejected.append("unsplash: missing required download tracking URL")
-                                    continue
-                                try:
-                                    selected_provider.get(download_url)
-                                except Exception as error:
-                                    rejected.append(f"unsplash download tracking failed: {error}")
-                                    continue
-                            record["candidate_count"] = len(local)
-                            record["asset_sha256"] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-                            accepted_image, meta_path = self._accepted_paths(
-                                query, must_show, must_not_show,
+                        min_topic = max(0.22, self.config.min_semantic_score - 0.04)
+                        for path, record in local:
+                            sem_score = score_map.get(str(path), 0.0)
+                            top_score = topic_scores.get(str(path), 1.0) if topic_anchor else 1.0
+                            record["semantic_score"] = sem_score
+                            record["topic_score"] = top_score
+                            record["search_query"] = search_query
+                            scores_for_path = feature_map.get(str(path), {})
+                            record["visual_constraints"] = visual_constraints
+                            record["required_feature_scores"] = {
+                                feature: scores_for_path.get(feature) for feature in must_show
+                            }
+                            record["excluded_feature_scores"] = {
+                                feature: scores_for_path.get(feature) for feature in must_not_show
+                            }
+                            features_pass = self._feature_scores_pass(
+                                record, must_show, must_not_show,
                             )
-                            with atomic_output(accepted_image) as temporary:
-                                Path(temporary).write_bytes(Path(path).read_bytes())
-                            with atomic_output(meta_path) as temporary:
-                                Path(temporary).write_text(json.dumps(record, indent=2), encoding="utf-8")
-                            return accepted_image, record, query, attempts, rejected
-                        rejected.append(f"{name}: semantic or topic score below threshold (semantic={sem_score:.3f}, topic={top_score:.3f})")
-                        refine_next = True
-                        refine_next = True
-                    if refine_next and attempt + 1 < self.config.max_attempts:
-                        continue
-                    break
+                            if sem_score >= self.config.min_semantic_score and (topic_anchor is None or top_score >= min_topic):
+                                title = record.get("title", "").casefold()
+                                title_words = set(self._clean_keywords(title))
+                                # A broad subject match can mask a missing requested detail.
+                                weak_detail = any(
+                                    scores_for_path.get(feature, 0) < min(sem_score, top_score) - 0.015
+                                    and not words <= title_words
+                                    and not (domain_words and domain_words <= title_words
+                                             and words & title_words
+                                             and scores_for_path[feature] >= self.config.min_semantic_score)
+                                    for feature, words in detail_words.items()
+                                ) if features_pass else False
+                                stock_format_mismatch = (diagram and name != "wikimedia_commons"
+                                    and not _DIAGRAM_QUERY.search(title)
+                                    and not re.search(r"\b(?:chart|vector|drawing|section)\b", title))
+                                needs_labels = (name != "wikimedia_commons" and wants_labels
+                                    and not re.search(r"\b(?:labell?ed|labels?|legend)\b", title))
+                                if not features_pass or weak_detail or stock_format_mismatch or needs_labels:
+                                    rejected.append(f"{name}: required or excluded visual feature check failed")
+                                    continue
+                                if name == "unsplash":
+                                    selected_provider = self.providers[name]
+                                    download_url = record.get("download_location")
+                                    parsed_download_url = urlparse(download_url or "")
+                                    if (parsed_download_url.scheme != "https"
+                                            or parsed_download_url.hostname != "api.unsplash.com"):
+                                        rejected.append("unsplash: missing required download tracking URL")
+                                        continue
+                                    try:
+                                        selected_provider.get(download_url).close()
+                                    except Exception as error:
+                                        rejected.append(f"unsplash download tracking failed: {error}")
+                                        continue
+                                record["candidate_count"] = downloaded_count
+                                record["asset_sha256"] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                                accepted_image, meta_path = self._accepted_paths(
+                                    query, must_show, must_not_show, topic_name,
+                                )
+                                with atomic_output(accepted_image) as temporary:
+                                    Path(temporary).write_bytes(Path(path).read_bytes())
+                                with atomic_output(meta_path) as temporary:
+                                    Path(temporary).write_text(json.dumps(record, indent=2), encoding="utf-8")
+                                return accepted_image, record, query, attempts, rejected
+                            rejected.append(f"{name}: semantic or topic score below threshold (semantic={sem_score:.3f}, topic={top_score:.3f})")
+                    if not downloaded_count:
+                        rejected.append(f"{name}: no downloadable eligible candidates")
+                    new_terms = set(self._clean_keywords(refined_query.casefold())) - set(self._clean_keywords(search_query.casefold()))
+                    new_terms = {word for word in new_terms if not (
+                        word.endswith("s") and word[:-1] in search_query.casefold().split())}
+                    if not new_terms or (downloaded_count and not new_terms & subject_words):
+                        break
+                    refine_next = True
+                except RetrievalDeadlineExceeded as error:
+                    rejected.append(str(error))
+                    return None, None, query, attempts, rejected
                 except RetryableProviderError as error:
                     rejected.append(str(error))
-                    if attempt + 1 < self.config.max_attempts and error.retry_after <= self.config.max_retry_after_seconds:
+                    if (attempt + 1 < self.config.max_attempts
+                            and error.retry_after <= self.config.max_retry_after_seconds
+                            and error.retry_after < deadline - time.monotonic()):
                         time.sleep(error.retry_after)
+                    elif error.retry_after >= deadline - time.monotonic():
+                        rejected.append("Image retrieval deadline expired during provider cooldown")
+                        return None, None, query, attempts, rejected
                     else:
                         break
                 except Exception as error:

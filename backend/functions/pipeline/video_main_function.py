@@ -3,6 +3,7 @@ import os
 import json
 import asyncio
 import math
+import time
 from bson import ObjectId
 
 from functions.pipeline.create_audio_image_function import create_audio_image
@@ -34,6 +35,7 @@ async def video_main(
     start_stage=None,
     force_cpu=False
 ):
+    pipeline_started = time.perf_counter()
     # Check cache first for standard runs if no explicit run_id is given
     if not run_id:
         cached = find_cached_video(topic_name)
@@ -80,12 +82,13 @@ async def video_main(
     try:
         # ── 1+2. LangGraph Script + Storyboard Pipeline ──
         # Replaces the old sequential create_script() → create_storyboard()
-        # with a stateful graph: classify → script → (manim plan?) → storyboard
+        # with a stateful graph: classify → script → storyboard → visual plan
         if start_index <= stages_order.index("storyboard"):
             current_stg = "script"
             update_stage_status(run_id, "script", "RUNNING")
             append_event_log(run_id, "script", "INFO", f"[LangGraph] Starting script+storyboard pipeline for '{topic_name}'", progress=10)
 
+            script_started = time.perf_counter()
             script_text, storyboard, graph_state = run_script_pipeline(
                 topic_name=topic_name,
                 level_of_explanation=level_of_explanation,
@@ -95,6 +98,7 @@ async def video_main(
                 character_name=character_name,
                 return_state=True,
             )
+            print(f"[Timing] Script + storyboard: {time.perf_counter() - script_started:.3f}s")
             visual_plan = graph_state.get("visual_plan", [])
             visual_specs = graph_state.get("visual_specs", [])
 
@@ -164,18 +168,22 @@ async def video_main(
             update_stage_status(run_id, "scrapling_images", "COMPLETED")
             append_event_log(run_id, "scrapling_images", "INFO", "Audio synthesis and slide image generation completed", progress=50)
 
-        # ── 3. Parallel Stage: GPU Wav2Lip Animation + CPU Manim/Visual Generation ──
+        # ── 3. Parallel Stage: GPU Wav2Lip Animation + CPU Slide Video Generation ──
         if start_index <= stages_order.index("sadtalker"):
             current_stg = "sadtalker"
             update_stage_status(run_id, "sadtalker", "RUNNING")
-            has_manim = any(getattr(s, "visual_type", "") == "manim" for s in (storyboard.scenes if storyboard else []))
-            mode_desc = "GPU Wav2Lip + CPU Manim animations" if has_manim else "GPU Wav2Lip + CPU slide videos"
-            append_event_log(run_id, "sadtalker", "INFO", f"Launching parallel generation: {mode_desc}", progress=65)
+            append_event_log(run_id, "sadtalker", "INFO", "Launching parallel generation: GPU Wav2Lip + CPU slide videos", progress=65)
 
-            # Concurrently run GPU Wav2Lip and CPU Manim/slide visual rendering
+            # Concurrently run GPU Wav2Lip and CPU slide visual rendering
+            async def timed_thread(label, operation, **kwargs):
+                started = time.perf_counter()
+                result = await asyncio.to_thread(operation, **kwargs)
+                print(f"[Timing] {label}: {time.perf_counter() - started:.3f}s")
+                return result
+
             await asyncio.gather(
-                asyncio.to_thread(create_video_from_audio, run_dir, character_name, cpu_mode=force_cpu),
-                asyncio.to_thread(run_visual_pipeline, run_dir, storyboard=storyboard)
+                timed_thread("Wav2Lip stage", create_video_from_audio, timestamp=run_dir, character_name=character_name, cpu_mode=force_cpu),
+                timed_thread("Visual stage", run_visual_pipeline, run_dir=run_dir, storyboard=storyboard),
             )
 
             update_stage_status(run_id, "sadtalker", "COMPLETED")
@@ -205,10 +213,12 @@ async def video_main(
             append_event_log(run_id, "validation", "INFO", "Video creation and validation completed successfully", progress=100)
             
             release_lock(run_id)
+            print(f"[Timing] Full video pipeline: {time.perf_counter() - pipeline_started:.3f}s")
             return file_id
 
     except Exception as e:
         error_msg = str(e)
+        print(f"[Timing] Pipeline failed after {time.perf_counter() - pipeline_started:.3f}s")
         print(f"[ERROR] Error in stage '{current_stg}' for run {run_id}: {error_msg}")
         update_stage_status(run_id, current_stg, "FAILED", error=error_msg)
         append_event_log(run_id, current_stg, "ERROR", f"Pipeline failed in stage '{current_stg}': {error_msg}")

@@ -3,8 +3,8 @@ import re
 import subprocess
 import random
 import asyncio
-import shutil
 import json
+import time
 from bson import ObjectId
 from db import set_cached_video
 from media_store import upload_file
@@ -84,6 +84,8 @@ def ensure_16_9(video_path, resolution="1280x720"):
         return video_path
 
 async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
+    from functions.pipeline.cache_utils import publish_cached_video, topic_cache_filename
+
     print("Combining videos with FFmpeg...")
 
     video1_folder = f"{timestamp}/video"
@@ -95,6 +97,7 @@ async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
     clips = []
     for i, (chunk_id, v1_path, v2_path) in enumerate(chunk_pairs):
         out_path = f"{timestamp}/temp_{i}.mp4"
+        encode_started = time.perf_counter()
 
         # Coordinated PIP Presenter Window:
         # Scale foreground presenter video to 250x220, perfectly fitting the dedicated
@@ -103,7 +106,8 @@ async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
         filter_graph = (
             "[0:v]scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720[bg];"
             "[1:v]scale=250:220:force_original_aspect_ratio=increase,crop=250:220[fg];"
-            "[bg][fg]overlay=x=968:y=438[v]"
+            # Let -shortest stop at narration EOF if the background runs out first.
+            "[bg][fg]overlay=x=968:y=438,tpad=stop_mode=clone:stop=-1[v]"
         )
 
         subprocess.run([
@@ -114,10 +118,10 @@ async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
             "-c:v", "libx264", "-threads", "1", "-r", "30", "-pix_fmt", "yuv420p", "-c:a", "aac",
             "-shortest", out_path
         ], check=True)
+        print(f"[Timing] FFmpeg overlay {chunk_id}: {time.perf_counter() - encode_started:.3f}s")
 
-        # Ensure each output clip is 16:9 (only if too wide)
-        fixed_clip = ensure_16_9(out_path, resolution="1280x720")
-        clips.append(fixed_clip)
+        # The filter graph already guarantees a 1280x720 16:9 stream.
+        clips.append(out_path)
 
     # Concatenate all clips
     concat_list_path = f"{timestamp}/concat_list.txt"
@@ -126,12 +130,14 @@ async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
             f.write(f"file '{os.path.abspath(clip)}'\n")
 
     final_video_path = f"{timestamp}/final_video.mp4"
+    concat_started = time.perf_counter()
     subprocess.run([
         "ffmpeg", "-y",
         "-f", "concat", "-safe", "0",
         "-i", concat_list_path,
         "-c", "copy", final_video_path
     ], check=True)
+    print(f"[Timing] FFmpeg stream-copy concat: {time.perf_counter() - concat_started:.3f}s")
     if os.getenv("PIPELINE_JOB_MODE", "false").lower() == "true":
         # The worker publishes through the generic artifact adapter. Avoid
         # duplicating final binaries in GridFS or writing into frontend assets.
@@ -148,25 +154,16 @@ async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
     if env == "local":
         # Save to frontend's public/prev_videos folder
         frontend_cache_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../frontend/topic2explanation/public/prev_videos"))
-        os.makedirs(frontend_cache_dir, exist_ok=True)
-        temp_name = f".{topic_name}.tmp.mp4"
-        temp_path = os.path.join(frontend_cache_dir, temp_name)
-        final_dest = os.path.join(frontend_cache_dir, f"{topic_name}.mp4")
-        shutil.copyfile(final_video_path, temp_path)
-        temp_abs = os.path.abspath(temp_path)
-        print("🎬 Final video copied to temp location:", temp_abs)
         if delay_seconds > 0:
             print(f"Waiting {delay_seconds}s before exposing cached video...")
             await asyncio.sleep(delay_seconds)
-        # Move temp file to final destination atomically
-        os.replace(temp_path, final_dest)
-        final_abs = os.path.abspath(final_dest)
+        final_abs = publish_cached_video(final_video_path, topic_name, frontend_cache_dir)
         print("🎬 Cached video now exposed at:", final_abs)
         return f"local:{final_abs}"
     else:
         file_id = await upload_file(
             final_video_path,
-            filename=f"{topic_name}.mp4",
+            filename=topic_cache_filename(topic_name),
             metadata={"type": "final_video", "topic": topic_name, "timestamp": timestamp},
         )
         if file_id is not None:
@@ -181,8 +178,5 @@ async def combine_videos(timestamp, topic_name, override_delay_seconds=None):
         # Fallback to local storage if MongoDB is unavailable
         print("⚠️ MongoDB upload returned None, falling back to local file response.")
         frontend_cache_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../frontend/topic2explanation/public/prev_videos"))
-        os.makedirs(frontend_cache_dir, exist_ok=True)
-        final_dest = os.path.join(frontend_cache_dir, f"{topic_name}.mp4")
-        shutil.copyfile(final_video_path, final_dest)
-        return f"local:{os.path.abspath(final_dest)}"
-
+        final_dest = publish_cached_video(final_video_path, topic_name, frontend_cache_dir)
+        return f"local:{final_dest}"

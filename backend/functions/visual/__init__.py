@@ -11,6 +11,7 @@ from functions.visual.visual_artifacts import (
 )
 from functions.visual.visual_acceptance import AttemptBudget, Check, evaluate_checks
 from functions.visual.visual_pipeline_graph import run_visual_pipeline
+from functions.visual.visual_renderer import render_all_visual_scenes
 
 __all__ = [
     "route_scene",
@@ -29,4 +30,5 @@ __all__ = [
     "Check",
     "evaluate_checks",
     "run_visual_pipeline",
+    "render_all_visual_scenes",
 ]

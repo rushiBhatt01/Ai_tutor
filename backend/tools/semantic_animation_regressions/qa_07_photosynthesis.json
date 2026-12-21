@@ -1,0 +1,286 @@
+{
+  "title": "Photosynthesis Overview",
+  "layout": "process",
+  "elements": [
+    {
+      "id": "light",
+      "kind": "token",
+      "label": "Light",
+      "row": 0,
+      "column": 0,
+      "color": "amber",
+      "visible": true
+    },
+    {
+      "id": "water",
+      "kind": "token",
+      "label": "H\u2082O",
+      "row": 0,
+      "column": 1,
+      "color": "blue",
+      "visible": true
+    },
+    {
+      "id": "co2",
+      "kind": "token",
+      "label": "CO\u2082",
+      "row": 0,
+      "column": 2,
+      "color": "green",
+      "visible": true
+    },
+    {
+      "id": "chloroplast",
+      "kind": "box",
+      "label": "Chloroplast",
+      "row": 1,
+      "column": 0,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "light_rxn",
+      "kind": "node",
+      "label": "Light Reactions",
+      "row": 2,
+      "column": 0,
+      "color": "amber",
+      "visible": false
+    },
+    {
+      "id": "calvin",
+      "kind": "node",
+      "label": "Calvin Cycle",
+      "row": 3,
+      "column": 0,
+      "color": "green",
+      "visible": false
+    },
+    {
+      "id": "glucose",
+      "kind": "token",
+      "label": "Glucose",
+      "row": 4,
+      "column": 0,
+      "color": "cyan",
+      "visible": false
+    },
+    {
+      "id": "oxygen",
+      "kind": "token",
+      "label": "O\u2082",
+      "row": 4,
+      "column": 1,
+      "color": "red",
+      "visible": false
+    },
+    {
+      "id": "e1",
+      "kind": "edge",
+      "src": "light",
+      "dst": "chloroplast",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "e2",
+      "kind": "edge",
+      "src": "water",
+      "dst": "chloroplast",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "e3",
+      "kind": "edge",
+      "src": "co2",
+      "dst": "chloroplast",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": true
+    },
+    {
+      "id": "e4",
+      "kind": "edge",
+      "src": "chloroplast",
+      "dst": "light_rxn",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "e5",
+      "kind": "edge",
+      "src": "light_rxn",
+      "dst": "calvin",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "e6",
+      "kind": "edge",
+      "src": "calvin",
+      "dst": "glucose",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": false
+    },
+    {
+      "id": "e7",
+      "kind": "edge",
+      "src": "calvin",
+      "dst": "oxygen",
+      "label": "",
+      "row": 0,
+      "column": 0,
+      "color": "slate",
+      "visible": false
+    }
+  ],
+  "steps": [
+    {
+      "t_start": 0,
+      "t_end": 1.6,
+      "mode": "simultaneous",
+      "caption": "Light, water and CO\u2082 enter the chloroplast.",
+      "actions": [
+        {
+          "type": "highlight",
+          "target": "chloroplast",
+          "color": "blue"
+        },
+        {
+          "type": "appear",
+          "target": "light_rxn"
+        },
+        {
+          "type": "appear",
+          "target": "e4"
+        },
+        {
+          "type": "appear",
+          "target": "calvin"
+        },
+        {
+          "type": "appear",
+          "target": "e5"
+        }
+      ]
+    },
+    {
+      "t_start": 1.6,
+      "t_end": 3.2,
+      "mode": "sequential",
+      "caption": "Light reactions convert light energy into chemical carriers.",
+      "actions": [
+        {
+          "type": "highlight",
+          "target": "light_rxn",
+          "color": "amber"
+        },
+        {
+          "type": "move",
+          "target": "light",
+          "to": "light_rxn"
+        },
+        {
+          "type": "move",
+          "target": "water",
+          "to": "light_rxn"
+        },
+        {
+          "type": "move",
+          "target": "co2",
+          "to": "light_rxn"
+        }
+      ]
+    },
+    {
+      "t_start": 3.2,
+      "t_end": 4.4,
+      "mode": "sequential",
+      "caption": "Calvin cycle uses carriers to produce glucose and release O\u2082.",
+      "actions": [
+        {
+          "type": "highlight",
+          "target": "calvin",
+          "color": "green"
+        },
+        {
+          "type": "appear",
+          "target": "glucose"
+        },
+        {
+          "type": "appear",
+          "target": "oxygen"
+        },
+        {
+          "type": "appear",
+          "target": "e6"
+        },
+        {
+          "type": "appear",
+          "target": "e7"
+        },
+        {
+          "type": "move",
+          "target": "light_rxn",
+          "to": "calvin"
+        },
+        {
+          "type": "transform",
+          "target": "glucose",
+          "scale": 1.2
+        },
+        {
+          "type": "transform",
+          "target": "oxygen",
+          "scale": 1.2
+        }
+      ]
+    },
+    {
+      "t_start": 4.4,
+      "t_end": 5.0,
+      "mode": "simultaneous",
+      "caption": "Glucose stored, O\u2082 released.",
+      "actions": [
+        {
+          "type": "highlight",
+          "target": "glucose",
+          "color": "cyan"
+        },
+        {
+          "type": "highlight",
+          "target": "oxygen",
+          "color": "red"
+        },
+        {
+          "type": "caption",
+          "target": "glucose",
+          "label": "C\u2086H\u2081\u2082O\u2086"
+        },
+        {
+          "type": "caption",
+          "target": "oxygen",
+          "label": "O\u2082"
+        }
+      ]
+    }
+  ]
+}

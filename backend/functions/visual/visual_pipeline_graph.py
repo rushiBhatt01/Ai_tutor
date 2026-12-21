@@ -42,7 +42,7 @@ def plan_visuals(state: VisualPipelineState) -> dict:
 
 
 def dispatch_visuals(state: VisualPipelineState) -> dict:
-    from functions.video.manim_renderer import render_all_visual_scenes
+    from functions.visual.visual_renderer import render_all_visual_scenes
 
     paths = render_all_visual_scenes(
         state["run_dir"], storyboard=state.get("storyboard"),

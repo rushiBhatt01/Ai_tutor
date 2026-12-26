@@ -1,0 +1,82 @@
+{
+  "upstream": "https://github.com/tabler/tabler-icons",
+  "tag": "v3.34.1",
+  "revision": "e8fcec66034d15fa893d4d3c740e584f8518ed44",
+  "license": "MIT",
+  "license_source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/LICENSE",
+  "conversion": "Local Chromium canvas at 112px, Pillow LANCZOS to 28px alpha masks",
+  "icons": {
+    "data_store": {
+      "file": "data_store.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/database.svg",
+      "svg_sha256": "29d5c3f4626229b111d4b14c77a020304fe585ff0d959d7c1e41d24151d1aa62",
+      "mask_sha256": "f99d83ae09c539b5ebb06b2a825c675ff357c5076730530ff16dd804ebce188a"
+    },
+    "compute": {
+      "file": "compute.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/cpu.svg",
+      "svg_sha256": "4e594ed8c97455df1868ea0b66329933d724aa62e619c38a4d67d6af14490a51",
+      "mask_sha256": "bdff516c323b3caac8349b13feaed2deabc8b8feee68907f394e2a62b3f78ad2"
+    },
+    "client": {
+      "file": "client.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/device-desktop.svg",
+      "svg_sha256": "be05c34d7226f65aaf896f5e5b02a3e6ee60b3d2bef5cd375ee15b4be1e6779e",
+      "mask_sha256": "6036d41d59bc63330779937e7f455565ff11838e99b9c11afb332321f420511b"
+    },
+    "network": {
+      "file": "network.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/network.svg",
+      "svg_sha256": "1db052ae4b842167a0ef69ce2a792b1e969faffa0f6a3e3c21a44548280aea9f",
+      "mask_sha256": "8f67efb31f58bc85cece67bb133e416e326fc05464308916fe3692ff5e1f97d9"
+    },
+    "document": {
+      "file": "document.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/file-text.svg",
+      "svg_sha256": "5a507e45f809734928f827d960a310e7eb5ac64a62d3aba6400a1467abfa2763",
+      "mask_sha256": "20cdd657d8d2918749faf809a965dbbe819355c1af49a15e355d2294bc087077"
+    },
+    "table": {
+      "file": "table.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/table.svg",
+      "svg_sha256": "5a30c320af2e1e437f2c379442be9738c72a5765eb0c2811afdcecca645e69e5",
+      "mask_sha256": "d616970dd667159e8c250e46dab1f8ba2b19ca7c0f27be41f3b6b1b885a8092b"
+    },
+    "process": {
+      "file": "process.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/settings.svg",
+      "svg_sha256": "98f10cef0571a9bbaf954c8a5d368107c247215fad68bc62a6b2c7dfc0e29642",
+      "mask_sha256": "217c5af5fa8008b331dfda30d8ef3305766e82e976107ba51fae5c2f7adfaf67"
+    },
+    "time": {
+      "file": "time.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/clock.svg",
+      "svg_sha256": "40ff79a70fd12fdadb8a359684285adf01a633b7cf0b83d1093fbfb500f8e67f",
+      "mask_sha256": "87b3dcf7b32e2a958db7ecbd73f10b894c463dc0520083f7b81da2834d8f17eb"
+    },
+    "measure": {
+      "file": "measure.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/gauge.svg",
+      "svg_sha256": "4a12f6d115047c745a194db79665a4527a761e20b4207856e83203bd80b26f5d",
+      "mask_sha256": "120b8112df0b0bf5954845e82363b7278d6de55ce9faa52508563dfc222761a5"
+    },
+    "experiment": {
+      "file": "experiment.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/flask.svg",
+      "svg_sha256": "e6a0f8da7bb5cf0390781df8113aad922747c059346cac1064a28a5f65a7407e",
+      "mask_sha256": "b16edab118bb503e0fdc59203fb521eab789b5f7a7f57ed41d0f9c3fb3821e03"
+    },
+    "energy": {
+      "file": "energy.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/bolt.svg",
+      "svg_sha256": "a4490c56d7ca11b48fda04a7a71da2dff7af2da30f7ce54313dd665dcaeca135",
+      "mask_sha256": "9bddf64dbb433af14579cea2afaf4c8e57a6b883f24475e8ea9e710e75590eda"
+    },
+    "decision": {
+      "file": "decision.png",
+      "source": "https://raw.githubusercontent.com/tabler/tabler-icons/e8fcec66034d15fa893d4d3c740e584f8518ed44/icons/outline/git-branch.svg",
+      "svg_sha256": "c04aef654f4dc2bcd8d7a93916c1632804323144ddb3df01b1012eeb014ea300",
+      "mask_sha256": "426554f184f99898e41ba878705353b6e4647c79281624759623c106185ebc47"
+    }
+  }
+}

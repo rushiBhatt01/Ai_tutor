@@ -21,6 +21,16 @@ This document describes the current source architecture. The README contains ins
 
 The fallback is deterministic: an unsuitable or failed external visual does not invalidate the tutorial. Reference images are contained within the layout slot, and slides reserve the presenter-safe area used by the compositor.
 
+## Experimental semantic slides
+
+Production integration and independent acceptance are **deferred**. With `SEMANTIC_SLIDES_ENABLED=false`, the batched slide planner uses its original 2,400-token budget and the adaptive Pillow path. The experimental 3,000-token mode adds a visual choice within that batch. The planner derives a compatible layout, checks required copy and diagram data, then validates the optional metadata. A rejected enhancement leaves valid slide content available to the stable layout. A missing required field can reject the entire batch.
+
+Under `backend/functions/image/`, `semantic_visual.py` draws indexed arrays and labelled matrices. `advanced_semantic_visual.py` composes process and concept panels with local icon masks. Both use the existing presenter-safe zones. The visual manifest carries validated metadata. Scene and final video caches distinguish enabled results from ordinary runs. See the [closure and verification record](project_reports/handovers/phase7_6c_experimental_feature_closure.md).
+
+## Planner provider boundaries
+
+`backend/functions/image/generate_queries_function.py::generate_storyboard_slide_specs` directly tries Cerebras, then Gemini Flash Lite, then local deterministic slides. It owns slide normalization. The separate script workflow uses `backend/functions/script/llm_providers.py::invoke_with_fallback`. With `GROQ_FALLBACK_ENABLED=true` and a configured key, an eligible availability failure in a synchronous plain-text Cerebras request substitutes Groq for the existing second Cerebras slot. Configured Gemini remains the final fallback. JSON and strict structured requests, direct script and storyboard paths, and the slide planner do not use Groq. Redirects are rejected on the shared synchronous provider path. The default is off. [Independent Phase 8.4 acceptance](project_reports/validation/phase8_4_groq_independent_acceptance.md) is conditional for local opt-in use and documents async, proxy and timing limits.
+
 ## Restricted image retrieval
 
 The visual router first decides whether external imagery is suitable. The current policy keeps mathematical plots, code, analogies, scientific processes, cellular imagery, anatomy, semiconductor fabrication, and abstract systems architecture on the local slide path. Eligible physical subjects and suitable technical diagrams may be sent to retrieval.
@@ -75,6 +85,6 @@ FastAPI publishes the request schema and interactive API documentation at `/docs
 - Cache Publication V2 is independently **PASS / APPROVED FOR RELEASE** for the tested local CPU profile and worker artifact path.
 - There is no matched pre-adaptive end-to-end source baseline. Do not claim that total generation time is unchanged against such a baseline.
 - Actual Oracle Linux/ARM64 rendering, fonts, FFmpeg speed, and OCI storage were not tested on the target host. Live external-image retrieval latency and relevance were not exercised in the accepted Power BI run.
-- Semantic animation is disabled by default. Three historical backend test issues remain documented in the V2 acceptance report: the stale `generate_image_queries` test reference and two collection errors for old cache-utils and chunk-splitting imports.
+- Phase 9.2 migrated the three historical test contracts and added an offline runner under backend/tools. See the [verification record](project_reports/handovers/phase9_2_test_maintenance_and_hygiene.md).
 
 See `project_reports/validation/phase5_6_final_acceptance_report.md`, `project_reports/validation/live_video_quality_acceptance_report.md`, and `project_reports/validation/cache_publication_v2_acceptance_report.md` for acceptance evidence and reproduction details.

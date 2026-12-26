@@ -10,6 +10,7 @@ from typing import List, Dict, Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from functions.visual.visual_artifacts import file_sha256
+from functions.visual.visual_routing import semantic_slides_enabled
 from slide_utils import RELATION_LAYOUTS, DIAGRAM_LAYOUTS, CARD_LAYOUTS, fit_label, limited, load_slide_fonts, safe_slide_text as _safe_slide_text, slide_layout
 
 # Target HD slide resolution & visual styling constants
@@ -189,6 +190,12 @@ def _connector(draw, a, b, color, directed):
                   (tx-8*ux-4*uy,ty-8*uy+4*ux)], fill=color)
 
 
+def _semantic_panel(category, layout, nodes, spec, region):
+    from functions.image.advanced_semantic_visual import compose_panel
+    result = compose_panel({"category": category, "layout_type": layout, "diagram_nodes": nodes}, spec, region)
+    return result[0] if result else None
+
+
 class SlideCanvasRenderer:
     """
     Renders high-definition, professional 1280x720 educational slides
@@ -217,6 +224,7 @@ class SlideCanvasRenderer:
         reference_image: str = None,
         table_rows: List[List[str]] = None,
         equation: str = "",
+        semantic_visual: dict | None = None,
     ) -> str:
         title = _safe_slide_text(title, self.title_font)
         category = _safe_slide_text(category).replace(" ", "_")
@@ -280,6 +288,12 @@ class SlideCanvasRenderer:
         nodes = limited([n for n in diagram_nodes if n], 8, "nodes")
         media = has_code or bool(reference_image)
         requested = slide_layout(layout_type)
+        visual = None
+        if semantic_visual and semantic_slides_enabled():
+            from functions.image.semantic_visual import baseline_labels, draw_structure, validated_visual
+            visual = validated_visual(semantic_visual, requested, nodes, category)
+            if visual and not nodes:
+                nodes = baseline_labels(visual)
         if requested in RELATION_LAYOUTS:
             # Each data row supplies its own subject, relationship and object.
             if not table_rows or [cell.casefold() for cell in table_rows[0]] != ["source", "relation", "target"]:
@@ -397,6 +411,9 @@ class SlideCanvasRenderer:
             supporting(bullets)
         elif comparison_formula or left_reference:
             supporting(bullets)
+        elif (visual and layout_type == "concept_cards" and not (table_rows or equation or media)
+              and draw_structure(img, visual, theme)):
+            supporting(bullets)
         elif layout_type in CARD_LAYOUTS:
             primary = nodes or bullets
             if layout_type == "title_visual" and primary:
@@ -445,6 +462,9 @@ class SlideCanvasRenderer:
                         draw.text((x1 + 6, y1 + 3 + li * step), line, anchor="lt", fill=theme["text_white"], font=face)
         elif has_visual_map and layout_type == "equation" and equation:
             draw_equation(RIGHT_TOP)
+        elif (has_visual_map and visual and native
+              and (replacement := _semantic_panel(category, requested, nodes, visual, panel))):
+            img.paste(replacement, panel[:2], replacement)
         elif has_visual_map:
             x, y, right, bottom = panel
             draw.rounded_rectangle(panel, radius=14, fill=theme["card_bg"])
@@ -596,6 +616,13 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
         diagram_nodes = entry.get("diagram_nodes") or []
         layout_type = entry.get("layout_type") or "concept_cards"
 
+        optional = {}
+        if entry.get("semantic_visual") and semantic_slides_enabled():
+            from functions.image.semantic_visual import validated_visual
+            visual = validated_visual(entry["semantic_visual"], layout_type, diagram_nodes, category)
+            if visual:
+                optional["semantic_visual"] = visual
+
         file_path = os.path.join(save_dir, f"{chunk_id}.jpg")
         selected = None
         attribution = None
@@ -637,6 +664,7 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
             table_rows=entry.get("table_rows", []),
             equation=entry.get("equation", ""),
             reference_image=str(selected) if selected else None,
+            **optional,
         )
         render_seconds = time.monotonic() - render_started
 
@@ -681,6 +709,7 @@ def get_image(chunk_queries: List[Dict[str, Any]] | Dict[str, Dict[str, Any]], t
             "table_rows": entry.get("table_rows", []), "equation": entry.get("equation", ""),
             "content_source": entry.get("content_source", "provided_slide_spec"),
             "image_search_used": bool(selected or animated_media_path),
+            **optional,
         })
 
         print(f"  [OK] Saved slide [{chunk_id}]: {file_path}")

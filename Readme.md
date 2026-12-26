@@ -10,10 +10,12 @@ The project addresses a practical authoring problem: producing a coherent video 
 - **Educational slides:** Pillow renders adaptive layouts, comparison tables, equations, code panels, process diagrams, cycles, and concept maps at 1280x720.
 - **Restricted image retrieval:** eligible physical subjects can use the configured Pixabay, Wikimedia Commons, or Unsplash adapters. The visual router sends unsuitable scientific processes, mathematical plots, code, analogies, and abstract concepts to local slides.
 - **Candidate ranking and safety:** CLIP ranks downloaded candidates when available; provider pacing, request deadlines, host checks, cache reuse, and deterministic slide fallback bound retrieval behavior.
-- **Scene narration:** Edge TTS creates audio for each scene. The configured voice is selected through the existing character/voice mapping.
+- **Scene narration:** Edge TTS creates audio for each scene. The Sophia presenter maps to the Indian female voice `en-IN-NeerjaNeural`.
 - **Presenter modes:** the release profile uses a static presenter and works without a GPU. Wav2Lip remains available as an optional presenter path when its weights and runtime are configured.
 - **Video assembly and recovery:** FFmpeg builds scene clips and the final H.264/AAC video. Checkpoints record stage state for recovery; cache filenames are safe across operating systems.
-- **Opt-in semantic animation:** a validated semantic timeline renderer exists, but production routing remains disabled by default.
+- **Experimental visuals:** semantic animation and advanced semantic slides remain disabled by default. Their independent production acceptance is pending.
+
+Groq availability fallback is independently accepted for local opt-in use on eligible synchronous plain-text calls. It remains disabled by default. The shared script provider can substitute Groq for the second Cerebras attempt after an eligible availability failure and retain Gemini as the final configured fallback. JSON, strict structured requests and the separate slide planner keep their existing paths. See the [Phase 8.4 acceptance](project_reports/validation/phase8_4_groq_independent_acceptance.md).
 
 ## Architecture
 
@@ -123,11 +125,13 @@ Use deployment secret storage for production credentials. The following names ar
 | Variable | Purpose |
 | --- | --- |
 | `CEREBRAS_API_KEY`, `CEREBRAS_MODEL` | Primary configured LLM integration and model |
+| `GROQ_FALLBACK_ENABLED=false`, `GROQ_API_KEY` | Optional Groq availability fallback for eligible synchronous plain-text calls |
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `COHERE_API_KEY` | Optional provider integrations/fallbacks |
 | `PIXABAY_API_KEY`, `UNSPLASH_ACCESS_KEY` | Optional image-provider credentials |
 | `IMAGE_PROVIDERS` | Enabled provider adapters; default is Pixabay, Wikimedia Commons, and Unsplash |
 | `IMAGE_SEARCH_ENABLED=true` | Enables external retrieval behind restricted visual routing |
 | `SEMANTIC_ANIMATION_ENABLED=false` | Keeps semantic animation off in the release profile |
+| `SEMANTIC_SLIDES_ENABLED=false` | Keeps experimental semantic slide planning and panels off |
 | `CPU_ONLY=true`, `CUDA_VISIBLE_DEVICES=-1` | CPU-compatible execution |
 | `AVATAR_MODE=static` | Presenter mode used for the validated local release profile |
 | `JOB_QUEUE_ENABLED=true` | Enables the queued job API in production |
@@ -138,6 +142,20 @@ Use deployment secret storage for production credentials. The following names ar
 | `CORS_ORIGINS` | Allowed browser origins |
 
 For OCI storage, follow the deployment eligibility controls in `backend/deployment_settings.py`; setting an artifact backend alone is not sufficient.
+
+Example local values, with placeholders only:
+
+```dotenv
+CEREBRAS_API_KEY=<your-cerebras-key>
+GEMINI_API_KEY=<your-gemini-key>
+GROQ_API_KEY=<your-groq-key>
+GROQ_FALLBACK_ENABLED=false
+SEMANTIC_SLIDES_ENABLED=false
+SEMANTIC_ANIMATION_ENABLED=false
+CPU_ONLY=true
+AVATAR_MODE=static
+IMAGE_SEARCH_ENABLED=true
+```
 
 ### Run locally
 
@@ -187,18 +205,35 @@ The reports do not establish historical end-to-end performance parity: a compara
 
 ## Testing
 
-Run the focused cache and cross-platform filename tests from the repository root:
+Use the project Python environment with backend requirements installed. The verified test runner was pytest 9.2.0, which includes subtests. In a fresh development environment install pytest as a test tool alongside the backend requirements. Have FFmpeg and FFprobe on PATH for the local assembly check. Run from the repository root in PowerShell.
 
 ```powershell
-$env:PYTHONPATH = "backend"
+$env:PYTHONUTF8 = "1"
 $env:CPU_ONLY = "true"
 $env:CUDA_VISIBLE_DEVICES = "-1"
 $env:AVATAR_MODE = "static"
-$env:SEMANTIC_ANIMATION_ENABLED = "false"
-backend/.venv/Scripts/python.exe -m pytest backend/tools/test_cache_publication_hotfix.py backend/tests/test_prev_videos_cache.py -q
+$env:IMAGE_SEARCH_ENABLED = "false"
+backend/.venv/Scripts/python.exe backend/tools/offline_pytest.py backend/tests backend/tools --continue-on-collection-errors -q -rs
 ```
 
-The accepted result was 38 passed. The broad offline acceptance run reported one historical failure and two historical collection errors; see [cache_publication_v2_acceptance_report.md](project_reports/validation/cache_publication_v2_acceptance_report.md). Do not treat those existing issues as passing tests.
+For focused verification use the same environment and select the relevant modules.
+
+```powershell
+backend/.venv/Scripts/python.exe backend/tools/offline_pytest.py backend/tests/test_chunk_id_alignment.py backend/tests/test_cache_lookup_refactor.py backend/tests/test_pipeline_storyboard_integration.py -q
+backend/.venv/Scripts/python.exe backend/tools/offline_pytest.py backend/tools/test_phase8_3a_groq_fallback.py -q
+backend/.venv/Scripts/python.exe backend/tools/offline_pytest.py backend/tools/test_phase7_5_semantic_slides.py backend/tools/test_phase7_6a_1_planner.py backend/tools/test_phase7_6a_2_planner.py -q
+backend/.venv/Scripts/python.exe backend/tools/offline_pytest.py backend/tools/test_cache_publication_hotfix.py backend/tests/test_prev_videos_cache.py backend/tests/test_cache_lookup_refactor.py backend/tests/test_pipeline_storyboard_integration.py -q
+```
+
+The maintained runner adds backend to the Python import path, substitutes dummy provider settings, disables dotenv loading and starts with Groq and both semantic flags off. Pytest fixtures can exercise enabled branches locally. The Python audit hook blocks external DNS resolution and socket connections and returns failure on a blocked event. The live Edge TTS CLI test is explicitly skipped because subprocess networking is outside the Python hook. Its failure handling and subtitle tests run offline. Use a network-isolated environment for stronger process-level enforcement.
+
+Keep both test directories, the two semantic prototype fixture modules, the 19 animation fixture/regression JSON files, the Benjamin presenter image and both semantic icon sets with their source manifests and licenses. The cache tests create temporary files. Model weights, provider keys, old tutorials and saved benchmark runs are unnecessary. Phase 7.5 optionally checks old JPEGs when available and uses a tracked image for reference coverage on a fresh checkout.
+
+The [Phase 9.2 handover](project_reports/handovers/phase9_2_test_maintenance_and_hygiene.md) records the migration results and proposed file list. The checkout must contain those proposed files to reproduce this run. The historical [Groq acceptance](project_reports/validation/phase8_4_groq_independent_acceptance.md) covers local opt-in use. Advanced semantic slides and semantic animation remain experimental and default-off.
+
+## Repository navigation
+
+The existing Graphify index supports targeted code discovery. Check freshness with `backend/.venv/Scripts/graphify.exe check-update .` and query an area with `backend/.venv/Scripts/graphify.exe query "invoke_with_fallback" --budget 300`. Refresh stale source using the installed `update . --no-cluster` workflow. Check graph findings against source. The local graph and agent instructions are ignored artifacts and may need separate setup in a fresh checkout.
 
 ## Known limitations
 
@@ -206,7 +241,9 @@ The accepted result was 38 passed. The broad offline acceptance run reported one
 - The real Oracle Linux/ARM64 host, its font metrics, FFmpeg throughput, and OCI storage permissions were not directly validated.
 - Live external-image retrieval quality and latency were not exercised by the accepted Power BI video because restricted routing selected local slides for every scene.
 - Semantic animation remains opt-in and disabled by default.
-- Three historical backend test issues remain documented in the V2 acceptance report.
+- Advanced semantic slides remain experimental and default-off. Planner factual grounding and maximum-batch reliability are unresolved.
+- Groq acceptance is conditional and applies to local opt-in synchronous plain-text fallback. Clean-environment dependency resolution, live Gemini recovery, broader quality sampling and matched tutorial timing remain unverified.
+- The live speech integration case requires network access and is skipped by the offline runner. Clean dependency installation and cross-platform rendering still require separate verification.
 - A cross-process first-publication race on a shared Linux cache directory remains a limitation.
 
 ## Future improvements (not implemented)

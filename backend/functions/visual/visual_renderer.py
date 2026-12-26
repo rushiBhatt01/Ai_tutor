@@ -11,6 +11,7 @@ from statistics import median
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional
 
+from functions.visual.visual_routing import semantic_slides_enabled
 from functions.visual.visual_acceptance import AttemptBudget, Check, candidate_checks, evaluate_checks
 from functions.visual.visual_artifacts import (
     ImageSource,
@@ -118,6 +119,7 @@ def _render_scene_concept_slide(
             visual_query=visual_query,
             diagram_nodes=[x for x in nodes if isinstance(x, str)],
             layout_type=layout,
+            semantic_visual=spec.get("semantic_visual"),
             table_rows=spec.get("table_rows") if isinstance(spec.get("table_rows"), list) else [],
             equation=spec.get("equation") if isinstance(spec.get("equation"), str) else "",
         )
@@ -128,6 +130,12 @@ def _slide_render_data(validated_spec, legacy_record, scene):
     if scene is not None and legacy_record and legacy_record.get("scene_fingerprint") == visual_scene_fingerprint(scene):
         for key, value in legacy_record.items():
             data.setdefault(key, value)
+    visual = data.pop("semantic_visual", None)
+    if visual and semantic_slides_enabled():
+        from functions.image.semantic_visual import validated_visual
+        if validated_visual(visual, data.get("layout_type"), data.get("diagram_nodes") or [],
+                            data.get("category", "KEY_CONCEPTS")):
+            data["semantic_visual"] = visual
     return data
 
 
@@ -366,12 +374,17 @@ def render_all_visual_scenes(run_dir: str, storyboard=None, visual_specs=None) -
                 **(scene.model_dump(mode="json") if hasattr(scene, "model_dump") else (scene or {})),
                 "edge_boundary_sha256": file_sha256(boundary_path) if os.path.isfile(boundary_path) else None,
             }
+        if artifact.spec:
+            artifact.spec.input_data.pop("semantic_visual", None)
+            if "semantic_visual" in slide_spec:
+                artifact.spec.input_data["semantic_visual"] = slide_spec["semantic_visual"]
         artifact.cache_key = visual_cache_key(
             scene=scene_identity,
             audio_path=audio_path,
             image_path=image_path,
             image_identity=artifact.source.model_dump(mode="json") if artifact.source else None,
             strategy=artifact.requested_strategy,
+            semantic_visual=slide_spec.get("semantic_visual"),
         )
         previous = previous_by_id.get(artifact.scene_id)
         cached_path = os.path.join(run_dir, previous.output_path or "") if previous else ""
@@ -414,6 +427,7 @@ def render_all_visual_scenes(run_dir: str, storyboard=None, visual_specs=None) -
             slide_is_current = bool(
                 scene is not None
                 and legacy_record.get("scene_fingerprint") == visual_scene_fingerprint(scene)
+                and legacy_record.get("semantic_visual") == slide_spec.get("semantic_visual")
                 and os.path.abspath(legacy_record.get("selected_image_path", "")) == os.path.abspath(image_path)
                 and os.path.isfile(image_path)
                 and legacy_record.get("slide_sha256") == file_sha256(image_path)

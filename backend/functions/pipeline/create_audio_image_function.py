@@ -99,6 +99,7 @@ def create_audio_image(topic_name, script_or_storyboard, character_name, timesta
             "must_not_show": scene.must_not_show,
             "image_search_enabled": scene.visual_type in {"web_image", "hybrid_image", "hybrid_gif"},
             "visual_type": "pillow" if scene.visual_type == "semantic_animation" else scene.visual_type,
+            **({"semantic_visual": slide_spec["semantic_visual"]} if "semantic_visual" in slide_spec else {}),
             "layout_type": slide_spec.get("layout_type", "concept_map"),
             "diagram_nodes": slide_spec.get("diagram_nodes", []),
             "table_rows": slide_spec.get("table_rows", []),

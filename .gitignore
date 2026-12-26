@@ -133,13 +133,6 @@ backend/tools/**/*.jpg
 backend/tools/**/*.jpeg
 backend/tools/**/*.png
 backend/tools/**/*.wav
-temp/**/*.mp4
-temp/**/*.avi
-temp/**/*.jpg
-temp/**/*.jpeg
-temp/**/*.png
-temp/**/*.wav
-temp/phase4_6/vendor/
 
 # Code tools & IDE/MCP caches
 .codegraph/
@@ -150,8 +143,21 @@ opencode.jsonc
 # Local docs & notes
 docs/
 docs/*
-backend/tests
-backend/tests/*
+# Local evidence and scratch outputs
+/temp/
+/reder.py
+/semantic_animation.mp4
+/semantic_test.json
+/slide.jpg
+/img.py
+.pytest_cache/
+.env.*
+!.env.example
+!.env.template
+*.safetensors
+*.tflite
+*.pem
+*.key
 docs/backend-code-organization-review.md
 backend/TODO.md
 

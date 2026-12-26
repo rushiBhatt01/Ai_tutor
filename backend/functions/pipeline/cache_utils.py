@@ -6,6 +6,8 @@ import tempfile
 import threading
 import unicodedata
 
+from functions.visual.visual_routing import semantic_slides_enabled
+
 _HASH_SUFFIX = re.compile(r"--[0-9a-f]{12}$", re.IGNORECASE)
 _PUBLICATION_LOCK = threading.Lock()
 
@@ -44,12 +46,14 @@ def topic_cache_filename(topic: str) -> str:
     reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
                 *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10)),
                 *(f"COM{i}" for i in "¹²³"), *(f"LPT{i}" for i in "¹²³")}
-    if (safe != value or not safe or _HASH_SUFFIX.search(safe) or safe.split(".", 1)[0].upper() in reserved
+    semantic = semantic_slides_enabled()
+    if (semantic or safe != value or not safe or _HASH_SUFFIX.search(safe) or safe.split(".", 1)[0].upper() in reserved
             or len(safe.encode("utf-16-le")) // 2 > 100):
         slug = safe[:80].rstrip(" .") or "video"
         if len(slug.encode("utf-16-le")) // 2 > 80:
             slug = slug[:40]
-        digest = hashlib.sha256(value.casefold().encode("utf-8")).hexdigest()[:12]
+        key = ("semantic-slides-v1\0" if semantic else "") + value.casefold()
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
         safe = f"{slug}--{digest}"
     return f"{safe}.mp4"
 
@@ -93,6 +97,7 @@ def find_cached_video(topic_name: str) -> dict:
         return miss
 
     safe_key = _filename_key(topic_cache_filename(topic_name))
+    semantic = semantic_slides_enabled()
     fuzzy_key = _legacy_punctuation_key(target)
     exact = None
     fuzzy = {}
@@ -115,7 +120,7 @@ def find_cached_video(topic_name: str) -> dict:
                    "path": path, "url": f"/prev_videos/{filename}"}
             if _filename_key(filename) == safe_key:
                 return hit
-            if _HASH_SUFFIX.search(stem):
+            if semantic or _HASH_SUFFIX.search(stem):
                 continue
             legacy = normalize_topic_name(stem)
             if legacy == target and exact is None:

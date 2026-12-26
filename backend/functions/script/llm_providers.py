@@ -11,6 +11,7 @@ Provider Priority:
 """
 
 import os
+import time
 import json
 import random
 from typing import Optional, Literal
@@ -79,15 +80,46 @@ def _resolve_gemini_key() -> Optional[str]:
     return None
 
 
+def _availability_failure(error):
+    import httpx
+    import openai
+    for _ in range(4):
+        if isinstance(error, (openai.APIStatusError, httpx.HTTPStatusError)):
+            return error.response.status_code in (429, 500, 502, 503, 504)
+        if isinstance(error, (openai.APIConnectionError, httpx.NetworkError, httpx.TimeoutException,
+                              ConnectionError, TimeoutError)):
+            return True
+        error = error.__cause__
+        if error is None:
+            break
+    return False
+
+
+def _openai_transport(*, direct=False):
+    import openai
+
+    def prevent_redirect_retry(response):
+        # A redirect must not opt into an SDK retry via x-should-retry.
+        if response.is_redirect:
+            response.headers["x-should-retry"] = "false"
+
+    clients = {"http_client": openai.DefaultHttpxClient(
+        follow_redirects=False, event_hooks={"response": [prevent_redirect_retry]})}
+    if not direct:
+        clients["http_async_client"] = openai.DefaultAsyncHttpxClient(follow_redirects=False)
+    return clients
+
+
 class CerebrasDirectChatModel:
     """
-    Zero-wrapper fallback adapter using standard openai.OpenAI client
-    targeting Cerebras Inference endpoint. Implements .invoke(messages).
+    Direct OpenAI-compatible client for Cerebras and the optional Groq retry slot.
     """
-    def __init__(self, model: str, api_key: str, temperature: float = 0.3, max_tokens: int = 1500, json_mode: bool = False, response_format: Optional[dict] = None, reasoning_effort: Optional[str] = None):
+    def __init__(self, model: str, api_key: str, temperature: float = 0.3, max_tokens: int = 1500, json_mode: bool = False, response_format: Optional[dict] = None, reasoning_effort: Optional[str] = None, *, groq=False, **transport):
         import openai
         self.model = model
-        self.client = openai.OpenAI(base_url="https://api.cerebras.ai/v1", api_key=api_key)
+        endpoint = "https://api.groq.com/openai/v1" if groq else "https://api.cerebras.ai/v1"
+        self.client = openai.OpenAI(base_url=endpoint, api_key=api_key,
+                                    **_openai_transport(direct=True), **transport)
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.json_mode = json_mode
@@ -136,12 +168,13 @@ class CerebrasDirectChatModel:
 
 
 def get_chat_model(
-    provider: Literal["cerebras", "gemini", "auto"] = "auto",
+    provider: Literal["cerebras", "gemini", "groq", "auto"] = "auto",
     temperature: float = 0.3,
     max_tokens: int = 4000,
     json_mode: bool = False,
     response_format: Optional[dict] = None,
     reasoning_effort: Optional[str] = None,
+    timeout: Optional[float] = None,
 ):
     """
     Return a LangChain ChatModel instance.
@@ -166,6 +199,14 @@ def get_chat_model(
     if reasoning_effort not in {None, "low", "medium", "high"}:
         raise ValueError("reasoning_effort must be low, medium, or high")
 
+    transport = {} if timeout is None else {"timeout": timeout, "max_retries": 0}
+    if provider == "groq":
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if not key or response_format is not None or json_mode or timeout is None:
+            raise ValueError("Groq requires a bounded plain-text fallback slot")
+        return CerebrasDirectChatModel("openai/gpt-oss-120b", key, temperature, max_tokens,
+                                       reasoning_effort=reasoning_effort, groq=True, **transport)
+
     model_kwargs = {}
 
     # ── Cerebras ──
@@ -187,11 +228,11 @@ def get_chat_model(
             model_kwargs = {"response_format": response_format or {"type": "json_object"}} if response_format or json_mode else {}
             if model_kwargs:
                 kwargs["model_kwargs"] = model_kwargs
-            chat = ChatCerebras(**kwargs)
+            chat = ChatCerebras(**kwargs, **_openai_transport(), **transport)
             print(f"[LLM Provider] Using Cerebras ({cerebras_model}) via langchain_cerebras")
             return chat
         except Exception as e_cerebras:
-            print(f"[LLM Provider] ChatCerebras unavailable ({e_cerebras}), trying ChatOpenAI adapter...")
+            print("[LLM Provider] Cerebras adapter unavailable, trying ChatOpenAI")
 
         # Strategy 2: langchain_openai with Cerebras base_url
         try:
@@ -208,11 +249,11 @@ def get_chat_model(
                 model_kwargs["reasoning_effort"] = reasoning_effort
             if model_kwargs:
                 kwargs["model_kwargs"] = model_kwargs
-            chat = ChatOpenAI(**kwargs)
+            chat = ChatOpenAI(**kwargs, **_openai_transport(), **transport)
             print(f"[LLM Provider] Using Cerebras ({cerebras_model}) via langchain_openai")
             return chat
         except Exception as e_openai:
-            print(f"[LLM Provider] ChatOpenAI adapter unavailable ({e_openai}), trying direct OpenAI client...")
+            print("[LLM Provider] ChatOpenAI unavailable, trying direct client")
 
         # Strategy 3: Direct CerebrasOpenAIAdapter (zero-dependency on LangChain wrapper)
         try:
@@ -224,11 +265,12 @@ def get_chat_model(
                 json_mode=json_mode,
                 response_format=response_format,
                 reasoning_effort=reasoning_effort if "gpt-oss" in cerebras_model.lower() else None,
+                **transport,
             )
             print(f"[LLM Provider] Using Cerebras ({cerebras_model}) via direct OpenAI client")
             return chat
         except Exception as e_direct:
-            print(f"[LLM Provider] Direct Cerebras client failed: {e_direct}, trying Gemini fallback...")
+            print("[LLM Provider] Direct Cerebras client failed")
             if provider == "cerebras":
                 raise e_direct
 
@@ -240,10 +282,14 @@ def get_chat_model(
             kwargs = {
                 "model": "gemini-2.5-flash-lite",
                 "google_api_key": gemini_key,
+                "client_args": {"follow_redirects": False},
                 "temperature": temperature,
                 "max_output_tokens": max_tokens,
             }
 
+            # This adapter passes max_retries as total Google HTTP attempts.
+            if timeout is not None:
+                kwargs.update(timeout=timeout, max_retries=1)
             chat = ChatGoogleGenerativeAI(**kwargs)
             if response_format:
                 schema = response_format.get("json_schema", {}).get("schema")
@@ -255,7 +301,7 @@ def get_chat_model(
         except Exception as e:
             if provider == "gemini":
                 raise
-            print(f"[LLM Provider] Gemini init failed: {e}")
+            print("[LLM Provider] Gemini init failed")
 
     raise ValueError(
         "No LLM provider available. Set CEREBRAS_API_KEY or GEMINI_API_KEY in backend/.env. "
@@ -286,11 +332,26 @@ def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=F
     if not providers:
         raise ValueError("No LLM API keys found. Set CEREBRAS_API_KEY or GEMINI_API_KEY.")
 
-    import time
+    bounded = ("cerebras" in providers and not json_mode and response_format is None
+               and os.getenv("GROQ_FALLBACK_ENABLED", "").strip().lower() == "true"
+               and bool(os.getenv("GROQ_API_KEY", "").strip()))
+    # Use one Cerebras SDK default timeout per existing logical slot.
+    slot = 60.0
+    reserve = slot if "gemini" in providers else 0
+    deadline = time.monotonic() + 2 * slot + reserve if bounded else None
     last_error = None
     for provider in providers:
         max_attempts = 1 if response_format or provider != "cerebras" else 2
         for attempt in range(1, max_attempts + 1):
+            options = {}
+            if bounded:
+                started = time.monotonic()
+                remaining = deadline - started
+                if provider != "gemini":
+                    remaining -= reserve
+                if remaining < 0.001:  # Gemini converts seconds to whole milliseconds.
+                    break
+                options["timeout"] = min(slot, remaining)
             try:
                 chat = get_chat_model(
                     provider=provider,
@@ -299,7 +360,17 @@ def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=F
                     json_mode=json_mode,
                     response_format=response_format,
                     reasoning_effort=reasoning_effort,
+                    **options,
                 )
+                if bounded:
+                    usable = options["timeout"] - (time.monotonic() - started)
+                    if usable < 0.001:
+                        last_error = "TimeoutError"
+                        break
+                    if isinstance(chat, CerebrasDirectChatModel):
+                        chat.client.timeout = usable
+                    elif hasattr(chat, "bind"):
+                        chat = chat.bind(timeout=usable)
                 response = chat.invoke(messages)
                 content = response.content if hasattr(response, "content") else str(response)
                 if content and content.strip():
@@ -310,11 +381,16 @@ def invoke_with_fallback(messages, temperature=0.3, max_tokens=4000, json_mode=F
                         continue
                     raise ValueError(f"{provider} returned empty content")
             except Exception as e:
-                last_error = e
+                last_error = type(e).__name__
+                if getattr(e, "status_code", None) in range(300, 400):
+                    break
                 if attempt < max_attempts:
+                    if bounded and _availability_failure(e):
+                        provider = "groq"
+                        continue
                     time.sleep(1.0)
                     continue
-                print(f"[LLM Fallback] {provider} failed after {attempt} attempt(s): {e}")
+                print(f"[LLM Fallback] {provider} failed: {last_error}")
                 break
 
     raise ValueError(f"All LLM providers failed. Last error: {last_error}")

@@ -12,6 +12,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from functions.visual.visual_acceptance import AcceptanceResult, Verdict
+from functions.visual.visual_routing import semantic_slides_enabled
 
 
 MANIFEST_PATH = Path("artifacts/visual_manifest.json")
@@ -187,7 +188,7 @@ def visual_scene_fingerprint(scene) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def visual_cache_key(*, scene, audio_path, image_path=None, image_identity=None, strategy=None,
+def visual_cache_key(*, scene, audio_path, image_path=None, image_identity=None, strategy=None, semantic_visual=None,
                      renderer_version="visual-renderer-v2", evaluator_version="visual-acceptance-v3") -> Optional[str]:
     """Fingerprint all scene inputs and renderer/evaluator versions that affect reuse."""
     audio = Path(audio_path)
@@ -214,6 +215,9 @@ def visual_cache_key(*, scene, audio_path, image_path=None, image_identity=None,
         "image_sha256": file_sha256(image) if image and image.is_file() else None,
         "image_identity": image_identity,
     }
+    if semantic_slides_enabled():
+        payload["semantic_slides"] = 1
+        payload["semantic_visual"] = semantic_visual
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

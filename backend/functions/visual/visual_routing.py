@@ -75,6 +75,10 @@ def _enabled(name, default=True):
     return os.environ.get(name, str(default)).strip().casefold() not in {"0", "false", "no", "off"}
 
 
+def semantic_slides_enabled():
+    return _enabled("SEMANTIC_SLIDES_ENABLED", False)
+
+
 def semantic_animation_enabled():
     return _enabled("SEMANTIC_ANIMATION_ENABLED", False)
 
